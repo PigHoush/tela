@@ -72,7 +72,7 @@ void apply_env_defaults(Options& opts);
 std::vector<std::pair<int, std::string>> read_preset_lines(std::string_view value);
 bool apply_option(Options& opts, std::string_view normalized_key, std::string_view value, bool& has_loras);
 void apply_pairs(Options& opts, std::span<const std::string_view> pairs, bool& has_loras);
-void dedupe_auto_preset_loras(std::vector<lora::File>& loras, std::size_t& auto_preset_lora_count) noexcept;
+void dedupe_auto_preset_loras(std::vector<lora::File>& loras, std::size_t& auto_preset_lora_count);
 Options parse(std::span<const std::string_view> pairs, Options base = {});
 bool is_engine_option_key(std::string_view normalized_key) noexcept;
 std::filesystem::path find_preset(std::string_view name, const std::filesystem::path& exe_dir = {});

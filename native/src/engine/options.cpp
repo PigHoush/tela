@@ -9,6 +9,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace h3::engine {
@@ -292,10 +294,11 @@ void apply_pairs(Options& opts, std::span<const std::string_view> pairs, bool& h
   for (const std::string_view pair : pairs) apply_pair(opts, pair, has_loras);
 }
 
-void dedupe_auto_preset_loras(std::vector<lora::File>& loras, std::size_t& auto_preset_lora_count) noexcept {
+void dedupe_auto_preset_loras(std::vector<lora::File>& loras, std::size_t& auto_preset_lora_count) {
   const std::size_t preset_n = std::min(auto_preset_lora_count, loras.size());
-  auto same_file = [](const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
+  auto same_file = [](const std::filesystem::path& a, const std::filesystem::path& b) {
     if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
     std::error_code ec;
     if (std::filesystem::equivalent(a, b, ec) && !ec) return true;
     return a.lexically_normal() == b.lexically_normal();

@@ -6,7 +6,9 @@
 #include "core/duty.h"
 #include "core/log.h"
 #include "core/math.h"
+#include "core/os.h"
 #include "core/perf.h"
+#include "core/ring.h"
 #include "kernels/attn/attn.h"
 #include "kernels/attn/chunked.h"
 #include "models/common/sampler.h"
@@ -21,6 +23,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -140,7 +143,7 @@ plan::Settings apply_skip_reuse(const plan::Settings& attention, bool skip_reuse
 struct StepNoiseStage {
   std::unique_ptr<Pinned> pinned;
   std::array<float*, 2> slots{};
-  std::array<gpu::Event, 2> done{gpu::Event::create(), gpu::Event::create()};
+  std::array<gpu::Event, 2> done{};
   std::array<bool, 2> busy{false, false};
 
   void init(std::size_t floats) {
@@ -151,6 +154,7 @@ struct StepNoiseStage {
       pinned.reset();
       return;
     }
+    done = {gpu::Event::create(), gpu::Event::create()};
     float* base = reinterpret_cast<float*>(pinned->data());
     slots[0] = base;
     slots[1] = base + stride;
