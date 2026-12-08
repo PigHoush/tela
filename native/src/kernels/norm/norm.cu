@@ -49,7 +49,9 @@ __device__ __forceinline__ float block_reduce_sum_n(float val, float* shared) {
     if (lane == 0) shared[0] = total;
   }
   __syncthreads();
-  return shared[0];
+  const float result = shared[0];
+  __syncthreads();
+  return result;
 }
 
 __device__ __forceinline__ float block_reduce_sum(float val, float* shared) {

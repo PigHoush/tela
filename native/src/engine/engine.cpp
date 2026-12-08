@@ -66,6 +66,7 @@ Options parse_with_auto_preset(const char* const* pairs, int count, const Option
     parsed.auto_preset_extra_count = parsed.extra.size();
   }
   apply_pairs(parsed, tail, has_loras);
+  dedupe_auto_preset_loras(parsed.loras, parsed.auto_preset_lora_count);
   apply_env_defaults(parsed);
   return parsed;
 }

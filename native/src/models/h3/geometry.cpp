@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -20,7 +22,8 @@ int round_to(double value, int multiple) { return int(std::nearbyint(value / mul
 
 std::pair<int, int> fit_mp(int width, int height, double megapixels, int multiple) {
   const double scale = std::sqrt(megapixels * 1024 * 1024 / (double(width) * height));
-  return {round_to(width * scale, multiple), round_to(height * scale, multiple)};
+  return {std::max(multiple, round_to(width * scale, multiple)),
+          std::max(multiple, round_to(height * scale, multiple))};
 }
 
 std::pair<int, int> reference_canvas(int width, int height) {
@@ -31,7 +34,7 @@ std::pair<int, int> reference_canvas(int width, int height) {
     w *= scale, h *= scale;
   }
   const int canvas_w = std::max(k_canvas_multiple, round_to(w, k_canvas_multiple)), canvas_h = std::max(k_canvas_multiple, round_to(h, k_canvas_multiple));
-  if (width * height < canvas_w * canvas_h)
+  if (std::int64_t(width) * height < std::int64_t(canvas_w) * canvas_h)
     return {std::max(k_canvas_multiple, round_to(width, k_canvas_multiple)), std::max(k_canvas_multiple, round_to(height, k_canvas_multiple))};
   return {canvas_w, canvas_h};
 }
@@ -80,8 +83,11 @@ int latent_frames(int frames) {
 }
 
 int round_up_frames(int frames) {
-  while (frames % 17 != 5) ++frames;
-  return frames;
+  if (frames < 0) throw std::runtime_error("inputs: frames must be non-negative");
+  const int rem = (5 - (frames % 17) + 17) % 17;
+  if (frames > std::numeric_limits<int>::max() - rem)
+    throw std::runtime_error("inputs: frames exceeds maximum supported value");
+  return frames + rem;
 }
 
 std::vector<h3_picture> input_sheets(const h3_inputs& in) {

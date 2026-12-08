@@ -282,6 +282,7 @@ model::Options resolve_h3_options(model::Options options) {
                               : parse::resolve_model(options.dwd_adapter, "loras", roots, "dwd_adapter");
   }
   for (lora::File& file : options.loras) file.path = parse::resolve_model(file.path, "loras", roots, "lora");
+  engine::dedupe_auto_preset_loras(options.loras, options.auto_preset_lora_count);
   if (options.auto_preset_lora_count > 0 && options.auto_preset_lora_count <= options.loras.size()) {
     bool user_has_basis = false;
     for (std::size_t i = options.auto_preset_lora_count; i < options.loras.size(); ++i) {

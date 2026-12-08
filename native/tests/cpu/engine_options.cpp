@@ -1067,6 +1067,55 @@ int main() {
                                    "gpu-limit=off%", "gpu-limit=on", "gpu-limit=bogus"})
           expect_rejected(bad_gl, "gpu-limit");
 
+        {
+          const fs::path pika_file = scratch / "pika_h3_flex_ref2va_v1_bf16.safetensors";
+          const fs::path pika_link = scratch / "pika_alias.safetensors";
+          const fs::path style_file = scratch / "style.safetensors";
+          std::ofstream(pika_file) << "stub";
+          std::ofstream(style_file) << "stub";
+          std::error_code ec;
+          fs::create_symlink(fs::absolute(pika_file), pika_link, ec);
+
+          std::vector<lora::File> same_bare = {
+              {.path = "pika_h3_flex_ref2va_v1_bf16.safetensors", .strength = 1.f},
+              {.path = "pika_h3_flex_ref2va_v1_bf16.safetensors", .strength = 0.5f, .apply = lora::Apply::branch},
+          };
+          std::size_t n_auto = 1;
+          engine::dedupe_auto_preset_loras(same_bare, n_auto);
+          require(n_auto == 0 && same_bare.size() == 1 && same_bare[0].strength == 0.5f &&
+                      same_bare[0].apply == lora::Apply::branch,
+                  "dedupe_auto_preset_loras drops duplicate implicit preset LoRA and keeps user strength/mode");
+
+          std::vector<lora::File> with_style = {
+              {.path = pika_file, .strength = 1.f},
+              {.path = style_file, .strength = 0.4f},
+          };
+          n_auto = 1;
+          engine::dedupe_auto_preset_loras(with_style, n_auto);
+          require(n_auto == 1 && with_style.size() == 2,
+                  "dedupe_auto_preset_loras preserves implicit preset LoRA alongside distinct style LoRA");
+
+          if (!ec) {
+            std::vector<lora::File> same_link = {
+                {.path = pika_file, .strength = 1.f},
+                {.path = pika_link, .strength = 1.f},
+            };
+            n_auto = 1;
+            engine::dedupe_auto_preset_loras(same_link, n_auto);
+            require(n_auto == 0 && same_link.size() == 1 && same_link[0].path == pika_link,
+                    "dedupe_auto_preset_loras deduplicates equivalent paths via fs::equivalent");
+          }
+
+          std::vector<lora::File> explicit_dup = {
+              {.path = pika_file, .strength = 1.f},
+              {.path = pika_file, .strength = 1.f},
+          };
+          n_auto = 0;
+          engine::dedupe_auto_preset_loras(explicit_dup, n_auto);
+          require(explicit_dup.size() == 2,
+                  "dedupe_auto_preset_loras does not alter explicit user LoRAs when auto_preset_lora_count == 0");
+        }
+
         const fs::path aud_a = scratch / "voice1.wav", aud_b = scratch / "voice2.wav";
         const fs::path shots_file = scratch / "multi_audio_shots.json";
         std::ofstream(aud_a) << "stub";

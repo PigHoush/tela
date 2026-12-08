@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <span>
 
 namespace h3::vram {
@@ -10,6 +11,9 @@ constexpr std::size_t k_ctx_overhead_bytes = std::size_t(450) << 20;
 constexpr std::size_t k_min_safety_bytes = std::size_t(128) << 20;
 constexpr std::size_t k_max_safety_bytes = std::size_t(512) << 20;
 
+constexpr std::size_t sat_add(std::size_t a, std::size_t b) noexcept {
+  return a > std::numeric_limits<std::size_t>::max() - b ? std::numeric_limits<std::size_t>::max() : a + b;
+}
 constexpr std::size_t sat_sub(std::size_t a, std::size_t b) noexcept { return a > b ? a - b : 0; }
 constexpr std::size_t safety_bytes(std::size_t raw) noexcept {
   return std::clamp(raw / 16, k_min_safety_bytes, k_max_safety_bytes);

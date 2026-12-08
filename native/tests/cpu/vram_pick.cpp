@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -140,6 +141,23 @@ void check_boundaries_and_tiebreak() {
 }
 
 void check_sat_sub_and_budget_from_raw() {
+  constexpr std::size_t k_max = std::numeric_limits<std::size_t>::max();
+  require(vram::sat_add(10, 20) == 30, "sat_add normal");
+  require(vram::sat_add(k_max - 10, 100) == k_max, "sat_add saturates on overflow");
+  require(vram::sat_add(k_max, 1) == k_max, "sat_add saturates at SIZE_MAX");
+
+  const std::vector<std::size_t> wrap_blocks{k_max - 10, 100};
+  const std::vector<vram::Option> wrap_opts{{.fixed_bytes = 0, .workspace_bytes = 0, .ring_bytes = 0}};
+  const vram::Pick p_wrap = vram::pick(1 * GiB, wrap_blocks, wrap_opts, 25.0, 1.0);
+  require(p_wrap.index == 0 && p_wrap.resident_blocks == 0 && p_wrap.peak_bytes == 0,
+          "vram::pick must saturate instead of wrapping infeasible blocks into 100% resident");
+  require(vram::fit_resident(1 * GiB, wrap_blocks) == 0, "fit_resident saturates on huge block sizes");
+
+  const std::vector<vram::Option> base_wrap_opts{{.fixed_bytes = k_max - 10, .workspace_bytes = 100, .ring_bytes = 0}};
+  const vram::Pick p_base_wrap = vram::pick(1 * GiB, {}, base_wrap_opts, 25.0, 1.0);
+  require(p_base_wrap.index == -1 && p_base_wrap.peak_bytes == k_max,
+          "vram::pick base overflow must remain infeasible");
+
   require(vram::sat_sub(10, 3) == 7, "sat_sub normal");
   require(vram::sat_sub(3, 10) == 0, "sat_sub underflow clamp");
   require(vram::sat_sub(0, 0) == 0, "sat_sub zero");

@@ -16,6 +16,8 @@
 #include "plan/cache.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <limits>
@@ -135,7 +137,35 @@ plan::Settings apply_skip_reuse(const plan::Settings& attention, bool skip_reuse
   return out;
 }
 
-void stage_step_noise(const Request& request, const Latents& latents, int step, cudaStream_t stream) {
+struct StepNoiseStage {
+  std::unique_ptr<Pinned> pinned;
+  std::array<float*, 2> slots{};
+  std::array<gpu::Event, 2> done{gpu::Event::create(), gpu::Event::create()};
+  std::array<bool, 2> busy{false, false};
+
+  void init(std::size_t floats) {
+    if (floats == 0) return;
+    const std::size_t stride = round_up(floats, std::size_t(64));
+    pinned = try_pin(2 * stride * sizeof(float), os::host_pin_headroom_bytes());
+    if (!pinned || !pinned->is_pinned()) {
+      pinned.reset();
+      return;
+    }
+    float* base = reinterpret_cast<float*>(pinned->data());
+    slots[0] = base;
+    slots[1] = base + stride;
+  }
+
+  ~StepNoiseStage() noexcept {
+    if (!pinned) return;
+    for (int i = 0; i < 2; ++i) {
+      if (busy[i]) done[i].sync_nothrow();
+    }
+  }
+};
+
+void stage_step_noise(const Request& request, const Latents& latents, int step, cudaStream_t stream,
+                      StepNoiseStage* stage = nullptr) {
   if (latents.step_noise == nullptr)
     throw std::runtime_error("step_sampler: step noise device buffer is missing");
   if (step < 0 || std::size_t(step) >= request.step_noise_video.size())
@@ -144,13 +174,37 @@ void stage_step_noise(const Request& request, const Latents& latents, int step, 
   const std::vector<float>& nv = request.step_noise_video[step];
   if (nv.size() != latents.video_floats)
     throw std::runtime_error("step_sampler: step_noise_video[" + std::to_string(step) + "] size mismatch");
-  detail::upload(latents.step_noise, nv, stream);
   const std::size_t audio_floats = latents.floats - latents.video_floats;
-  if (audio_floats > 0) {
-    if (std::size_t(step) >= request.step_noise_audio.size() || request.step_noise_audio[step].size() != audio_floats)
-      throw std::runtime_error("step_sampler: step_noise_audio[" + std::to_string(step) + "] size mismatch");
-    detail::upload(latents.step_noise + latents.video_floats, request.step_noise_audio[step], stream);
+  if (audio_floats > 0 &&
+      (std::size_t(step) >= request.step_noise_audio.size() || request.step_noise_audio[step].size() != audio_floats))
+    throw std::runtime_error("step_sampler: step_noise_audio[" + std::to_string(step) + "] size mismatch");
+  if (stage && stage->pinned) {
+    const int slot = step & 1;
+    if (stage->busy[slot]) stage->done[slot].sync();
+    float* dst = stage->slots[slot];
+    std::memcpy(dst, nv.data(), latents.video_floats * sizeof(float));
+    if (audio_floats > 0)
+      std::memcpy(dst + latents.video_floats, request.step_noise_audio[step].data(), audio_floats * sizeof(float));
+    CUDA_CHECK(cudaMemcpyAsync(latents.step_noise, dst, latents.floats * sizeof(float), cudaMemcpyHostToDevice, stream));
+    stage->done[slot].record(stream);
+    stage->busy[slot] = true;
+    return;
   }
+  detail::upload(latents.step_noise, nv, stream);
+  if (audio_floats > 0)
+    detail::upload(latents.step_noise + latents.video_floats, request.step_noise_audio[step], stream);
+}
+
+void step_sampler_staged(const Request& request, const Latents& latents, int step, const float* denoised,
+                         const float* prev, const float* prev2, float* x, cudaStream_t stream,
+                         StepNoiseStage* stage) {
+  const StepCoeffs c = step_coeffs(request.sampler, request.sigmas, step, request.shift_video);
+  const float* eps = nullptr;
+  if (c.c_eps != 0.f) {
+    stage_step_noise(request, latents, step, stream, stage);
+    eps = latents.step_noise;
+  }
+  steps::linear(x, denoised, prev, prev2, eps, latents.floats, c, stream);
 }
 
 enum Phase : int { setup, refiner, inputs, attention_in, attend, attention_out, mlp, head };
@@ -408,14 +462,14 @@ struct StepCacheRunner {
   }
 
   void run_cached_step(const plan::Settings& attention, const Request& request, Buffers& b, detail::StepHistory& hist,
-                       int step, int steps, cudaStream_t stream) {
+                       int step, int steps, StepNoiseStage* noise_stage, cudaStream_t stream) {
     if (use_tea) {
       CUDA_CHECK(cudaMemcpyAsync(b.denoised, prev_dev, active_floats * sizeof(float), cudaMemcpyDeviceToDevice, stream));
     } else {
       plan::forecast_x0_gpu(prev_dev, prev2_dev, b.denoised, active_floats, attention.taylor_alpha, stream);
     }
     mask_output(request, b.latents, step, b.denoised, stream);
-    step_sampler(request, b.latents, step, b.denoised, hist.d1(step), hist.d2(step), b.x, stream);
+    step_sampler_staged(request, b.latents, step, b.denoised, hist.d1(step), hist.d2(step), b.x, stream, noise_stage);
     if (step + 1 < steps) hist.push(b.denoised, b.latents.floats, stream);
     ++consec_skips;
   }
@@ -951,6 +1005,8 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
   StepCacheRunner cache;
   cache.init(model, request, attention);
   detail::StepHistory hist{b.res_prev, b.res_prev2};
+  StepNoiseStage noise_stage;
+  if (b.latents.step_noise != nullptr && noise_count(request.sampler, request.sigmas) > 0) noise_stage.init(floats);
 
   auto run_one_step = [&](int step, bool skip) {
     if (step > 0 && request.use_no_kf_layout(request.sigmas[step]) != request.use_no_kf_layout(request.sigmas[step - 1])) {
@@ -966,7 +1022,7 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
       b.qkv_stats_valid.fill(false);
     }
     if (skip) {
-      cache.run_cached_step(attention, request, b, hist, step, steps, stream);
+      cache.run_cached_step(attention, request, b, hist, step, steps, &noise_stage, stream);
       return;
     }
     mask_input(request, b.latents, step, b.x, b.x_in, stream);
@@ -988,7 +1044,7 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
     }
     mask_output(request, b.latents, step, b.denoised, stream);
     if (step + 1 < steps) cache.snapshot(b, stream);
-    step_sampler(request, b.latents, step, b.denoised, hist.d1(step), hist.d2(step), b.x, stream);
+    step_sampler_staged(request, b.latents, step, b.denoised, hist.d1(step), hist.d2(step), b.x, stream, &noise_stage);
     if (step + 1 < steps) hist.push(b.denoised, floats, stream);
     cache.consec_skips = 0;
   };
@@ -1055,13 +1111,7 @@ void mask_output(const Request& request, const Latents& latents, int step, float
 
 void step_sampler(const Request& request, const Latents& latents, int step, const float* denoised, const float* prev,
                   const float* prev2, float* x, cudaStream_t stream) {
-  const StepCoeffs c = step_coeffs(request.sampler, request.sigmas, step, request.shift_video);
-  const float* eps = nullptr;
-  if (c.c_eps != 0.f) {
-    stage_step_noise(request, latents, step, stream);
-    eps = latents.step_noise;
-  }
-  steps::linear(x, denoised, prev, prev2, eps, latents.floats, c, stream);
+  step_sampler_staged(request, latents, step, denoised, prev, prev2, x, stream, nullptr);
 }
 
 FitEstimate estimate_fit(const Model& model, int rows, int text, int ref_rows, int max_sparse_rows,

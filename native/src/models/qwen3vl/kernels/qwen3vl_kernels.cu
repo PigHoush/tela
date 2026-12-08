@@ -43,6 +43,7 @@ __device__ __forceinline__ float block_reduce_sum(float val, float* warp_red, in
   float tot = 0.0f;
 #pragma unroll
   for (int w = 0; w < Warps; ++w) tot += warp_red[w];
+  __syncthreads();
   return tot;
 }
 
@@ -54,6 +55,7 @@ __device__ __forceinline__ float block_reduce_max(float val, float* warp_red, in
   __syncthreads();
 #pragma unroll
   for (int w = 0; w < Warps; ++w) val = fmaxf(val, warp_red[w]);
+  __syncthreads();
   return val;
 }
 

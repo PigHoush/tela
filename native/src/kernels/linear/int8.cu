@@ -169,7 +169,7 @@ __global__ void __launch_bounds__(warps * 32, 4)
     quantize_rows_pair_g21(const __nv_bfloat16* __restrict__ x, int rows, std::int8_t* __restrict__ codes,
                            float* __restrict__ scale, int cols) {
   __shared__ float scratch[half_warps * smem_group_stride];
-  __shared__ float warp_peak[warps];
+  __shared__ float warp_peak[2][warps];
   const int idx0 = int(blockIdx.x) * 2;
   const int idx1 = idx0 + 1;
   const bool has1 = idx1 < rows;
@@ -202,10 +202,10 @@ __global__ void __launch_bounds__(warps * 32, 4)
   }
 #pragma unroll
   for (int offset = 16; offset > 0; offset >>= 1) peak0 = fmaxf(peak0, __shfl_xor_sync(all_lanes, peak0, offset));
-  if (lane == 0) warp_peak[warp] = peak0;
+  if (lane == 0) warp_peak[0][warp] = peak0;
   __syncthreads();
 #pragma unroll
-  for (int w = 0; w < warps; ++w) peak0 = fmaxf(peak0, warp_peak[w]);
+  for (int w = 0; w < warps; ++w) peak0 = fmaxf(peak0, warp_peak[0][w]);
   const float top0 = fmaxf(peak0, 1e-30f), inv0 = 127.f / top0;
   if (tid == 0) scale[idx0] = top0 / 127.f;
   store_q16_cs(va, inv0, codes + std::size_t(idx0) * cols + hw * group + 16 * t);
@@ -223,10 +223,10 @@ __global__ void __launch_bounds__(warps * 32, 4)
     }
 #pragma unroll
     for (int offset = 16; offset > 0; offset >>= 1) peak1 = fmaxf(peak1, __shfl_xor_sync(all_lanes, peak1, offset));
-    if (lane == 0) warp_peak[warp] = peak1;
+    if (lane == 0) warp_peak[1][warp] = peak1;
     __syncthreads();
 #pragma unroll
-    for (int w = 0; w < warps; ++w) peak1 = fmaxf(peak1, warp_peak[w]);
+    for (int w = 0; w < warps; ++w) peak1 = fmaxf(peak1, warp_peak[1][w]);
     const float top1 = fmaxf(peak1, 1e-30f), inv1 = 127.f / top1;
     if (tid == 0) scale[idx1] = top1 / 127.f;
     store_q16_cs(va, inv1, codes + std::size_t(idx1) * cols + (7 + hw) * group + 16 * t);

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 
@@ -256,6 +257,42 @@ int main() {
         must_fail("audio ref 2", "invalid audio ref 2");
       }
       std::printf("multi-audio geometry: N=1/2/3, 1-guide+2-audio, and guardrails ok\n");
+    }
+
+    {
+      constexpr int k_int_max = std::numeric_limits<int>::max();
+      check::require(engine::round_up_frames(0) == 5 && engine::round_up_frames(5) == 5 &&
+                         engine::round_up_frames(6) == 22 && engine::round_up_frames(22) == 22,
+                     "round_up_frames closed form matches 17k+5");
+      check::require(!check::error_of([] { (void)engine::round_up_frames(-1); }).empty(),
+                     "round_up_frames rejects negative frames");
+      check::require(!check::error_of([&] { (void)engine::round_up_frames(k_int_max - 2); }).empty(),
+                     "round_up_frames rejects signed overflow near INT_MAX");
+
+      engine::PackSettings ps;
+      h3_inputs overflow_frames{};
+      overflow_frames.frames = k_int_max - 2;
+      check::require(!check::error_of([&] { (void)engine::geometry(overflow_frames, ps); }).empty(),
+                     "geometry rejects INT_MAX - 2 frames without UB");
+
+      const std::uint8_t dummy_px[3]{};
+      h3_inputs extreme_aspect{};
+      extreme_aspect.frames = 1;
+      extreme_aspect.sheet = dummy_px;
+      extreme_aspect.sheet_width = 1;
+      extreme_aspect.sheet_height = 10000;
+      const engine::Geometry g_ext = engine::geometry(extreme_aspect, ps);
+      check::require(g_ext.width >= 32 && g_ext.height >= 32,
+                     "fit_mp clamps extreme-aspect dimensions to >= multiple");
+
+      h3_inputs huge_sheet{};
+      huge_sheet.frames = 1;
+      huge_sheet.sheet = dummy_px;
+      huge_sheet.sheet_width = 72400;
+      huge_sheet.sheet_height = 72400;
+      const engine::Geometry g_huge = engine::geometry(huge_sheet, ps);
+      check::require(g_huge.sheets.size() == 1 && g_huge.sheets[0].width > 0 && g_huge.sheets[0].height > 0,
+                     "reference_canvas handles >INT_MAX pixel products without signed overflow");
     }
 
     const fs::path rows_file = check::data("S1-01/published/rows.json");

@@ -74,7 +74,9 @@ __device__ __forceinline__ float max_of_block(float x, float* scratch) {
   for (int o = 16; o; o >>= 1) x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, o));
   if (lane == 0) scratch[warp] = x;
   __syncthreads();
-  return fmaxf(fmaxf(scratch[0], scratch[1]), fmaxf(scratch[2], scratch[3]));
+  const float out = fmaxf(fmaxf(scratch[0], scratch[1]), fmaxf(scratch[2], scratch[3]));
+  __syncthreads();
+  return out;
 }
 
 constexpr int k_chunks = head_dim / 32;

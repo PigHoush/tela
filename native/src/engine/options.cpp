@@ -292,6 +292,35 @@ void apply_pairs(Options& opts, std::span<const std::string_view> pairs, bool& h
   for (const std::string_view pair : pairs) apply_pair(opts, pair, has_loras);
 }
 
+void dedupe_auto_preset_loras(std::vector<lora::File>& loras, std::size_t& auto_preset_lora_count) noexcept {
+  const std::size_t preset_n = std::min(auto_preset_lora_count, loras.size());
+  auto same_file = [](const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec;
+    if (std::filesystem::equivalent(a, b, ec) && !ec) return true;
+    return a.lexically_normal() == b.lexically_normal();
+  };
+  std::size_t write = 0;
+  for (std::size_t i = 0; i < preset_n; ++i) {
+    bool overridden = false;
+    for (std::size_t j = preset_n; j < loras.size(); ++j) {
+      if (same_file(loras[i].path, loras[j].path)) {
+        overridden = true;
+        break;
+      }
+    }
+    if (!overridden) {
+      if (write != i) loras[write] = std::move(loras[i]);
+      ++write;
+    }
+  }
+  if (write < preset_n) {
+    loras.erase(loras.begin() + static_cast<std::ptrdiff_t>(write),
+                loras.begin() + static_cast<std::ptrdiff_t>(preset_n));
+  }
+  auto_preset_lora_count = write;
+}
+
 Options parse(std::span<const std::string_view> pairs, Options base) {
   if (!pairs.empty() && !base.history.empty()) base.history.push_back({OptionEvent::Kind::call_break, {}});
   bool has_loras = false;
