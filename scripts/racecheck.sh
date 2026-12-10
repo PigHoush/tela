@@ -15,7 +15,13 @@ EOF
 BUILD_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --build-dir) BUILD_DIR="$2"; shift 2 ;;
+    --build-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --build-dir requires a directory argument" >&2
+        usage
+        exit 2
+      fi
+      BUILD_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *)
       if [[ -z "${BUILD_DIR}" ]]; then
