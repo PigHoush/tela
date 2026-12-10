@@ -73,18 +73,20 @@ def parse_sass_spills(text: str) -> dict[tuple[str, str], tuple[int, int]]:
     return {k: (v[0], v[1]) for k, v in counts.items()}
 
 
-def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> list[tuple]:
+def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[list[tuple], str, str]:
+    """Return (rows, rel, error). A non-empty error means cuobjdump produced no usable dump."""
     rel = str(path.relative_to(base_dir)) if base_dir and path.is_relative_to(base_dir) else path.name
     res_p = subprocess.run([cuobjdump, "--dump-resource-usage", str(path)], capture_output=True, text=True)
     if res_p.returncode != 0 and not res_p.stdout:
-        return []
+        return [], rel, f"--dump-resource-usage failed (rc={res_p.returncode})"
     res_map = parse_resource_usage(res_p.stdout)
     sass_p = subprocess.run([cuobjdump, "--dump-sass", str(path)], capture_output=True, text=True)
     sass_map = parse_sass_spills(sass_p.stdout) if sass_p.stdout else {}
-    return [
+    rows = [
         (rel, arch, fn, *res_map.get((arch, fn), (0, 0, 0, 0)), *sass_map.get((arch, fn), (0, 0)))
         for arch, fn in sorted(res_map.keys() | sass_map.keys())
     ]
+    return rows, rel, ""
 
 
 def demangle_batch(symbols: list[str]) -> dict[str, str]:
@@ -116,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("paths", nargs="+", help=".cu.o files, binaries, or build directories to scan")
     ap.add_argument("--strict-hot", action="store_true", help="Exit 1 if any hot kernel spills")
     ap.add_argument("--strict-all", action="store_true", help="Exit 1 if any kernel (including cold) spills")
+    ap.add_argument("--allow-unparsed", action="store_true", help="With --strict-*, do not fail when cuobjdump cannot inspect a target")
     ap.add_argument("--include-tests", action="store_true", help="Include test_*.cu.o when scanning build directories")
     ap.add_argument("--arch", action="append", default=[], help="Filter to specific arch (e.g. sm_89); repeatable")
     ap.add_argument("--filter", default="", help="Substring filter on demangled kernel name or file")
@@ -132,7 +135,10 @@ def main(argv: list[str] | None = None) -> int:
 
     base = Path(args.paths[0]).resolve() if len(args.paths) == 1 and Path(args.paths[0]).is_dir() else None
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        raw = [row for rows in ex.map(lambda t: inspect_file(cuobjdump, t, base), targets) for row in rows]
+        inspected = list(ex.map(lambda t: inspect_file(cuobjdump, t, base), targets))
+    raw = [row for rows, _rel, _err in inspected for row in rows]
+    uninspected = [(rel, err) for rows, rel, err in inspected if err]
+    empty_targets = [rel for rows, rel, err in inspected if not err and not rows]
 
     demangled, arches_want, filt = demangle_batch([r[2] for r in raw]), set(args.arch), args.filter.lower()
     records: list[dict] = []
@@ -165,8 +171,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"| {st} | `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | {r['smem']} | **{r['stack']}** | **{r['local']}** | **{r['stl']}** | **{r['ldl']}** |")
         print("")
     else:
-        print("All inspected kernels compiled with `STACK:0 LOCAL:0 0 STL/LDL`.\n")
+        if uninspected:
+            print(f"No spills in the inspected kernels, but **{len(uninspected)}** target(s) could not be inspected at all.\n")
+        else:
+            print("All inspected kernels compiled with `STACK:0 LOCAL:0 0 STL/LDL`.\n")
     print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), **{len(records)}** total kernel-arch entries checked.")
+    if uninspected:
+        print(f"\n**{len(uninspected)} target(s) could not be inspected** — this gate cannot vouch for them:")
+        for rel, err in uninspected:
+            print(f"- `{rel}`: {err}")
+    if empty_targets:
+        print(f"\n{len(empty_targets)} target(s) parsed with zero kernel entries (empty or stripped object): " + ", ".join(f"`{e}`" for e in empty_targets))
 
     if args.json_path:
         out_p = Path(args.json_path)
@@ -174,9 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         out_p.write_text(json.dumps({
             "targets": len(targets), "arches": arches, "total_entries": len(records),
             "hot_spill_count": len(hot_spills), "cold_spill_count": len(spilling) - len(hot_spills),
+            "uninspected": [{"file": rel, "error": err} for rel, err in uninspected],
+            "empty_targets": empty_targets,
             "spills": spilling, "all": records if args.all else None,
         }, indent=2) + "\n", encoding="utf-8")
 
+    strict = args.strict_all or args.strict_hot
+    if uninspected and strict and not args.allow_unparsed:
+        return 1
     return 1 if (args.strict_all and spilling) or (args.strict_hot and hot_spills) else 0
 
 
