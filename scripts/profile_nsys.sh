@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  echo "Usage: $0 [-o <report_prefix>] [--] <tela_cmd> [args...]" >&2
+}
+
 OUT="tela_profile"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -o|--output) OUT="$2"; shift 2 ;;
-    -h|--help)
-      echo "Usage: $0 [-o <report_prefix>] [--] <tela_cmd> [args...]" >&2
-      exit 0 ;;
+    -o|--output)
+      if [[ $# -lt 2 ]]; then
+        echo "error: -o/--output requires a report prefix argument" >&2
+        usage
+        exit 2
+      fi
+      OUT="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
 
 if [[ $# -eq 0 ]]; then
-  echo "Usage: $0 [-o <report_prefix>] [--] <tela_cmd> [args...]" >&2
+  usage
   exit 2
 fi
 
