@@ -26,6 +26,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace h3::engine {
@@ -218,7 +219,12 @@ struct Codecs::Impl {
       } catch (const std::exception&) {
       }
     }
-    if (can_keep_resident()) preload_all();
+    const ResidencyDecision residency = residency_decision();
+    if (residency.keep) {
+      preload_all();
+    } else if (residency.reason != "preload_off") {
+      log_resident_denial(residency.reason);
+    }
   }
 
   ~Impl() {
@@ -287,16 +293,21 @@ struct Codecs::Impl {
     return prompt_stream;
   }
 
-  bool can_keep_resident() const {
+  struct ResidencyDecision {
+    bool keep = false;
+    std::string_view reason = "ok";
+  };
+
+  ResidencyDecision residency_decision() const {
     const bool preload = is_preload_codecs.load(std::memory_order_acquire);
     const std::size_t budget = vram_budget.load(std::memory_order_acquire);
-    if (!preload) return false;
+    if (!preload) return {false, "preload_off"};
     std::size_t free_bytes = 0, total_bytes = 0;
     if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
       (void)cudaGetLastError();
       total_bytes = 0;
     }
-    if (!allows_resident_codecs(preload, budget, total_bytes)) return false;
+    if (!allows_resident_codecs(preload, budget, total_bytes)) return {false, "vram_ceiling"};
     bool any_resident = false;
     {
       std::lock_guard<std::mutex> lock(state_mu);
@@ -305,7 +316,7 @@ struct Codecs::Impl {
     const os::HostMemInfo mem = os::host_mem_info();
     const std::size_t avail = mem.effective_available_bytes();
     const std::size_t total = mem.total_bytes;
-    if (total == 0) return true;
+    if (total == 0) return {true, "host_total_unknown"};
     const bool text_is_w4 = paths.text_precision == text_encoder::WeightPrecision::int4 ||
                             paths.text_precision == text_encoder::WeightPrecision::w4a8 ||
                             text_encoder::is_nvfp4_precision(paths.text_precision);
@@ -315,7 +326,24 @@ struct Codecs::Impl {
         !any_resident ? (text_is_w4 ? (text_bytes + (std::size_t(2) << 30))
                                     : std::min(text_bytes / 2, std::size_t(12) << 30))
                       : std::min(text_bytes / 2, ResidencyPolicy::k_resident_floor);
-    return total > min_total && avail >= min_avail;
+    if (!(total > min_total)) return {false, "host_total"};
+    if (!(avail >= min_avail)) return {false, "host_available"};
+    return {true, "ok"};
+  }
+
+  bool can_keep_resident() const { return residency_decision().keep; }
+
+  void log_resident_denial(std::string_view reason) const {
+    std::size_t free_bytes = 0, device_total = 0;
+    if (cudaMemGetInfo(&free_bytes, &device_total) != cudaSuccess) {
+      (void)cudaGetLastError();
+      device_total = 0;
+    }
+    const std::size_t budget = vram_budget.load(std::memory_order_acquire);
+    log("codecs", std::format("resident=off reason={} vram_budget_mib={} device_total_mib={} effective_mib={} "
+                              "ceiling_mib={}",
+                              reason, budget >> 20, device_total >> 20,
+                              effective_codec_vram_bytes(budget, device_total) >> 20, k_tight_codec_vram_bytes >> 20));
   }
 
   template <class Ptr, class Loader>

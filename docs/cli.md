@@ -889,7 +889,7 @@ Explicit CLI flags override environment variables.
 | `TELA_CRF` | `16` | Default H.264 `libx264` CRF (`0..51`, `0` = lossless) for `.mp4` encoding. Overridden by `--crf`. |
 | `TELA_VRAM_BUDGET` | `auto` | VRAM ceiling for DiT, text encoder, and VAEs such as `6gb`, `8gb`, `12gb`, `16gb`, `7230mb`. Overridden by `--vram-budget`. |
 | `TELA_GPU_LIMIT` | `100` | Default closed-loop GPU duty limit (`10..100`, `off`, or `auto`). Overridden by `--gpu-limit`. |
-| `TELA_PRELOAD_CODECS` | `off` | Set `1`, `true`, or `on` to keep Qwen3-VL and VAEs resident in host RAM when host RAM exceeds 40 GB with `--quant text=int4` (36 GB with `text=int8`) and VRAM budget exceeds 12 GB. Overridden by `--preload-codecs`. |
+| `TELA_PRELOAD_CODECS` | `off` | Set `1`, `true`, or `on` to keep Qwen3-VL and VAEs resident in host RAM when the effective VRAM exceeds 16 GiB and host RAM exceeds 40 GB with `--quant text=int4` (36 GB with `text=int8`). Effective VRAM is the smaller of the VRAM budget and the device total, so a budget above the card's own capacity does not widen it; GPUs of 16 GiB or less never qualify, whatever the budget. When residency is refused while preload is on, the engine logs `codecs resident=off reason=<name>` (`vram_ceiling`, `host_total`, or `host_available`) with the MiB values that decided it. Overridden by `--preload-codecs`. |
 | `TELA_PREVIEW_PROTO` | `auto` | Force terminal preview protocol: `auto`, `kitty`, or `ansi`. |
 | `TELA_API_KEY` | unset | Optional API key required on `tela serve` `/v1/*`, `/free`, and `/render` routes when neither `--api-key` nor `--api-key-file` is passed. |
 | `NO_COLOR` | unset | Any non-empty value disables ANSI color and Kitty Graphics, falling back to 7-bit monochrome ASCII. |

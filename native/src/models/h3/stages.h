@@ -270,14 +270,17 @@ enum class Stage : std::uint8_t { video_dec, image_dec, audio_dec };
 constexpr std::size_t k_tight_codec_vram_bytes = std::size_t(16) << 30;
 constexpr std::size_t k_codec_preload_vram_bytes = std::size_t(1) << 30;
 
+// #173 / #239 guard
+constexpr std::size_t effective_codec_vram_bytes(std::size_t vram_budget_bytes,
+                                                 std::size_t device_total_bytes) noexcept {
+  if (vram_budget_bytes == 0) return device_total_bytes;
+  return device_total_bytes > 0 ? std::min(vram_budget_bytes, device_total_bytes) : vram_budget_bytes;
+}
+
 constexpr bool allows_resident_codecs(bool is_preload_codecs, std::size_t vram_budget_bytes,
                                       std::size_t device_total_bytes) noexcept {
-  if (!is_preload_codecs) return false;
-  const std::size_t effective_bytes =
-      vram_budget_bytes > 0
-          ? (device_total_bytes > 0 ? std::min(vram_budget_bytes, device_total_bytes) : vram_budget_bytes)
-          : device_total_bytes;
-  return effective_bytes > k_tight_codec_vram_bytes;
+  return is_preload_codecs &&
+         effective_codec_vram_bytes(vram_budget_bytes, device_total_bytes) > k_tight_codec_vram_bytes;
 }
 
 class Codecs {
