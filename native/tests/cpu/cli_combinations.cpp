@@ -646,6 +646,35 @@ void test_chinese_shots_inline_and_ref_help() {
     require(code == 0, "--shots @board_cn.json --dry-run failed: " + out);
     require(nlohmann::json::parse(out).at("shots_count").get<std::size_t>() == 2,
             "--shots @board_cn.json shots_count mismatch");
+    // #242: shots_count alone passes even when the shot text is mojibaked or
+    // dropped, so the parsed prompt is compared byte-for-byte.
+    const auto cn_doc = nlohmann::json::parse(out);
+    require(cn_doc.contains("shots") && cn_doc.at("shots").is_array() && cn_doc.at("shots").size() == 2,
+            "--shots @board_cn.json dry-run did not echo per-shot prompts");
+    require(cn_doc.at("shots").at(0).at("prompt").get<std::string>() == cn_multi,
+            "--shots @board_cn.json shot 1 prompt corrupted in dry-run JSON");
+    require(cn_doc.at("shots").at(1).at("prompt").get<std::string>() == cn_single,
+            "--shots @board_cn.json shot 2 prompt corrupted in dry-run JSON");
+  }
+
+  {
+    // #242: a single-line UTF-8 prompt carrying a byte the host ANSI code page
+    // cannot decode. 0x81 / 0x8D / 0x8F / 0x90 / 0x9D are undefined in CP1252 and
+    // the last byte of U+4E0D is 0x8D, so the pre-fix fs::path(std::string) probe
+    // throws here on Windows CI (ACP=1252) as well as on zh-CN (ACP=936) hosts.
+    // This case therefore fails before the path_from_utf8() fix and passes after.
+    const std::string cn_acp = "\xe4\xb8\x8d\xe5\xbc\x80\xe5\xbf\x83";  // U+4E0D U+5F00 U+5FC3
+    const fs::path board_acp = tmp.dir / "board_cn_acp.json";
+    write_raw_file(board_acp,
+                   nlohmann::json::array({{{"prompt", cn_acp}, {"frames", 25}}}).dump());
+    const auto [code, out] =
+        run_tela(bin, {"render", "--shots", "@" + path_to_utf8(board_acp), "--models", models_utf8, "--dry-run"});
+    require(code == 0, "--shots @board_cn_acp.json (ACP-undecodable UTF-8) --dry-run failed: " + out);
+    const auto acp_doc = nlohmann::json::parse(out);
+    require(acp_doc.contains("shots") && acp_doc.at("shots").size() == 1,
+            "ACP-undecodable UTF-8 --shots dry-run did not echo the shot prompt");
+    require(acp_doc.at("shots").at(0).at("prompt").get<std::string>() == cn_acp,
+            "ACP-undecodable UTF-8 prompt corrupted in dry-run JSON");
   }
 
   {
@@ -656,6 +685,11 @@ void test_chinese_shots_inline_and_ref_help() {
     require(code == 0, "inline JSON --shots Chinese --dry-run failed: " + out);
     require(nlohmann::json::parse(out).at("shots_count").get<std::size_t>() == 1,
             "inline JSON --shots shots_count mismatch");
+    const auto inline_doc = nlohmann::json::parse(out);
+    require(inline_doc.contains("shots") && inline_doc.at("shots").size() == 1,
+            "inline JSON --shots Chinese dry-run did not echo the shot prompt");
+    require(inline_doc.at("shots").at(0).at("prompt").get<std::string>() == cn_single,
+            "inline JSON --shots Chinese prompt corrupted in dry-run JSON");
   }
 
   {

@@ -366,6 +366,26 @@ void run_dry_run(const RenderCli& cli) {
       {"output", cli.output.string()},
       {"shots_count", shots.size()},
   };
+
+  // #242: echo the parsed per-shot text so a dry run can prove that non-ASCII
+  // prompts survived CLI parsing byte-for-byte. Before the path_from_utf8()
+  // probe fix, hosts whose ANSI code page cannot represent the prompt bytes
+  // threw while probing for a file path (Win32 error 1113 on zh-CN ACP=936).
+  if (!shots.empty()) {
+    nlohmann::json shot_plans = nlohmann::json::array();
+    for (const ShotEntry& shot : shots) {
+      nlohmann::json item = {
+          {"prompt", shot.spec.prompt},
+          {"frames", resolve_frames_for_fps(shot.spec, dry_fps)},
+      };
+      if (shot.spec.seconds) item["seconds"] = *shot.spec.seconds;
+      if (shot.has_seed) item["seed"] = shot.spec.seed;
+      if (shot.has_cfg) item["cfg"] = shot.spec.cfg;
+      if (shot.chain) item["chain"] = *shot.chain;
+      shot_plans.push_back(std::move(item));
+    }
+    plan["shots"] = std::move(shot_plans);
+  }
   const std::string out = plan.dump(2) + "\n";
   std::fwrite(out.data(), 1, out.size(), stdout);
 }
