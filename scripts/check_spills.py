@@ -73,7 +73,7 @@ def parse_sass_spills(text: str) -> dict[tuple[str, str], tuple[int, int]]:
     return {k: (v[0], v[1]) for k, v in counts.items()}
 
 
-def _first_stderr_line(p: "subprocess.CompletedProcess[str]") -> str:
+def _first_stderr_line(p: subprocess.CompletedProcess[str]) -> str:
     """First non-empty stderr line, so the gate can report cuobjdump's own reason."""
     return next((line.strip() for line in (p.stderr or "").splitlines() if line.strip()), "")
 
@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         print("")
     else:
         if uninspected:
-            print(f"No spills in the inspected kernels, but **{len(uninspected)}** target(s) could not be inspected at all.\n")
+            print(f"No spills in the inspected kernels, but **{len(uninspected)}** target(s) could not be fully inspected.\n")
         else:
             print("All inspected kernels compiled with `STACK:0 LOCAL:0 0 STL/LDL`.\n")
     print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), **{len(records)}** total kernel-arch entries checked.")
