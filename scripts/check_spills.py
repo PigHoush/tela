@@ -73,12 +73,21 @@ def parse_sass_spills(text: str) -> dict[tuple[str, str], tuple[int, int]]:
     return {k: (v[0], v[1]) for k, v in counts.items()}
 
 
+def _first_stderr_line(p: "subprocess.CompletedProcess[str]") -> str:
+    """First non-empty stderr line, so the gate can report cuobjdump's own reason."""
+    return next((line.strip() for line in (p.stderr or "").splitlines() if line.strip()), "")
+
+
 def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[list[tuple], str, str]:
     """Return (rows, rel, error). A non-empty error means cuobjdump produced no usable dump."""
     rel = str(path.relative_to(base_dir)) if base_dir and path.is_relative_to(base_dir) else path.name
     res_p = subprocess.run([cuobjdump, "--dump-resource-usage", str(path)], capture_output=True, text=True)
-    if res_p.returncode != 0 and not res_p.stdout:
-        return [], rel, f"--dump-resource-usage failed (rc={res_p.returncode})"
+    # Fail on any non-zero exit, even when partial stdout was emitted: real cuobjdump returns 0
+    # on every valid .cu.o (host-only units included), so rc!=0 means the dump is untrustworthy.
+    if res_p.returncode != 0:
+        detail = _first_stderr_line(res_p)
+        err = f"--dump-resource-usage failed (rc={res_p.returncode})"
+        return [], rel, err + (f": {detail}" if detail else "")
     res_map = parse_resource_usage(res_p.stdout)
     sass_p = subprocess.run([cuobjdump, "--dump-sass", str(path)], capture_output=True, text=True)
     sass_map = parse_sass_spills(sass_p.stdout) if sass_p.stdout else {}
@@ -86,6 +95,12 @@ def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[lis
         (rel, arch, fn, *res_map.get((arch, fn), (0, 0, 0, 0)), *sass_map.get((arch, fn), (0, 0)))
         for arch, fn in sorted(res_map.keys() | sass_map.keys())
     ]
+    # A failed SASS dump would silently collapse STL/LDL to 0; keep the parsed resource-usage
+    # rows visible but still record the target as uninspected so --strict-* cannot pass.
+    if sass_p.returncode != 0:
+        detail = _first_stderr_line(sass_p)
+        err = f"--dump-sass failed (rc={sass_p.returncode})"
+        return rows, rel, err + (f": {detail}" if detail else "")
     return rows, rel, ""
 
 
@@ -181,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         for rel, err in uninspected:
             print(f"- `{rel}`: {err}")
     if empty_targets:
-        print(f"\n{len(empty_targets)} target(s) parsed with zero kernel entries (empty or stripped object): " + ", ".join(f"`{e}`" for e in empty_targets))
+        print(f"\n{len(empty_targets)} target(s) parsed with zero kernel entries (host-only, empty, or stripped object): " + ", ".join(f"`{e}`" for e in empty_targets))
 
     if args.json_path:
         out_p = Path(args.json_path)
