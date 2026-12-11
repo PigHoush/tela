@@ -384,17 +384,29 @@ void run_dry_run(const RenderCli& cli) {
     engine::check_file(cli.request, "request");
   }
 
+  std::vector<std::string> dry_opts = cli.spec.options;
+  if (cli.refs.has_prompt_refs()) dry_opts.push_back("prompt-refs=" + prompt_refs_value(cli.refs));
   std::vector<std::string_view> views;
-  views.reserve(cli.spec.options.size());
-  for (const std::string& o : cli.spec.options) views.emplace_back(o);
+  views.reserve(dry_opts.size());
+  for (const std::string& o : dry_opts) views.emplace_back(o);
   engine::Options parsed = engine::parse_with_auto_preset(views);
 
   const fs::path& resolved_ckpt = target.checkpoint;
   const auto& probed = target.probed;
-  if (probed && probed->family && probed->family->validate) {
-    engine::Options check_opts = parsed;
-    check_opts.checkpoint = resolved_ckpt;
-    probed->family->validate(check_opts);
+  if (probed) {
+    engine::validate_prompt_refs(parsed, probed->spec);
+    for (const ShotEntry& shot : shots) {
+      const RefBundle& eff_refs = shot.has_refs ? shot.refs : cli.refs;
+      if (!eff_refs.has_prompt_refs()) continue;
+      const std::string pr = "prompt-refs=" + prompt_refs_value(eff_refs);
+      const std::string_view pv(pr);
+      engine::validate_prompt_refs(engine::parse(std::span(&pv, 1)), probed->spec);
+    }
+    if (probed->family && probed->family->validate) {
+      engine::Options check_opts = parsed;
+      check_opts.checkpoint = resolved_ckpt;
+      probed->family->validate(check_opts);
+    }
   }
 
   const double dry_fps = (probed && probed->spec.default_fps > 0.f) ? double(probed->spec.default_fps) : 24.0;
@@ -643,6 +655,7 @@ void run_clips(const RenderCli& cli) {
   });
 
   std::vector<std::string> engine_options = cli.spec.options;
+  if (init_refs.has_prompt_refs()) engine_options.push_back("prompt-refs=" + prompt_refs_value(init_refs));
   if (run_count == 1 && !has_option_key(engine_options, "one-shot") && !has_option_key(engine_options, "oneshot"))
     engine_options.push_back("one-shot=on");
   if (is_latent_out && !has_option_key(engine_options, "decode")) engine_options.push_back("decode=off");
@@ -777,6 +790,7 @@ void run_shots(const RenderCli& cli) {
     if (!ff_key.empty() && (sf.chains_prev || sf.first != "off"))
       check_opts.push_back(ff_key + "=" + (sf.chains_prev ? "chain" : sf.first));
     if (!lf_key.empty() && sf.last != "off") check_opts.push_back(lf_key + "=" + sf.last);
+    if (eff_refs.has_prompt_refs()) check_opts.push_back("prompt-refs=" + prompt_refs_value(eff_refs));
     preflight_validate_options(check_opts);
   }
   validate_shot_media_upfront(shots);
@@ -818,11 +832,12 @@ void run_shots(const RenderCli& cli) {
       delta.push_back(ff_key + "=" + ff);
     }
     if (!lf_key.empty()) delta.push_back(lf_key + "=" + sf.last);
+    const RefBundle& eff_refs = sh.has_refs ? sh.refs : cli.refs;
+    delta.push_back("prompt-refs=" + prompt_refs_value(eff_refs));
     engine.set(delta);
 
     const int eff_frames =
         (sh.spec.frames > 0 || sh.spec.seconds) ? resolve_frames_for_fps(sh.spec, shot_fps) : cli_default_frames;
-    const RefBundle& eff_refs = sh.has_refs ? sh.refs : cli.refs;
     const LoadedRefs media = load_refs(eff_refs, eff_frames <= 0 ? 0 : eff_frames + 32);
     const std::uint64_t seed = sh.has_seed ? sh.spec.seed : (cli.spec.seed + i);
     const float cfg = sh.has_cfg ? sh.spec.cfg : cli.spec.cfg;

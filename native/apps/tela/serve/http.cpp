@@ -131,7 +131,8 @@ RenderResult execute_render(ServerState& st, const RenderSpec& job, const Progre
     if (auto p = probe_cached(ckpt_path); p && p->family)
       target_family = p->spec.family ? std::string(p->spec.family) : std::string(p->family->name);
   }
-  const std::vector<std::string> eff = build_effective_options(st.policy, resolved_ckpt, target_family, job.options);
+  std::vector<std::string> eff = build_effective_options(st.policy, resolved_ckpt, target_family, job.options);
+  if (refs.has_prompt_refs()) eff.push_back("prompt-refs=" + prompt_refs_value(refs));
   engine::VideoEncodeOptions encode = st.video_encode;
   if (job.has_crf) encode.crf = job.video_encode.crf;
   if (!job.video_encode.pix_fmt.empty()) encode.pix_fmt = job.video_encode.pix_fmt;

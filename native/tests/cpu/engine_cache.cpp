@@ -62,7 +62,7 @@ engine::Encoders stand_ins(Counts& counts) {
   e.guides = [&](const tela_inputs& in, const engine::Geometry& g) {
     ++counts.guide;
     if (counts.is_guide_broken) throw std::runtime_error("the guide encoder failed");
-    const std::vector<tela_video> vids = engine::input_guides(in);
+    const std::vector<tela_video> vids = engine::input_guides(in, g.audio_mode, g.is_guide0_prompt_only());
     std::vector<engine::Guide> out;
     out.reserve(g.guides.size());
     for (std::size_t i = 0; i < g.guides.size(); ++i) {
@@ -76,8 +76,8 @@ engine::Encoders stand_ins(Counts& counts) {
   };
   e.sound = [&](const tela_inputs& in, const engine::Geometry& g) {
     ++counts.sound;
-    const std::vector<tela_video> vids = engine::input_guides(in);
-    const std::vector<tela_audio_ref> sa_in = engine::standalone_audios(in);
+    const std::vector<tela_video> vids = engine::input_guides(in, g.audio_mode, g.is_guide0_prompt_only());
+    const std::vector<tela_audio_ref> sa_in = engine::standalone_audios(in, g.audio_mode, g.is_guide0_prompt_only());
     engine::Sound out;
     out.guide_refs.resize(g.guides.size());
     for (std::size_t i = 0; i < g.guides.size(); ++i) {
@@ -105,7 +105,7 @@ engine::Encoders stand_ins(Counts& counts) {
     ++counts.prompt;
     std::uint64_t h = hash_of(in.prompt, std::strlen(in.prompt));
     for (const tela_picture& pic : engine::input_sheets(in)) h = hash_of(pic.rgb, picture_bytes(pic.width, pic.height), h);
-    const std::vector<tela_video> vids = engine::input_guides(in);
+    const std::vector<tela_video> vids = engine::input_guides(in, g.audio_mode, g.is_guide0_prompt_only());
     for (std::size_t i = 0; i < g.guides.size(); ++i)
       h = hash_of(vids[i].rgb, std::size_t(g.guides[i].frames) * picture_bytes(vids[i].width, vids[i].height), h);
     engine::Prompt p;
@@ -586,6 +586,73 @@ int main() {
       settings.megapixels = 0.5;
       settings.knots = {1.f, 0.972973f, 0.923077f, 0.8f, 0.571429f, 0.333333f, 0.f};
       run_clip_suite(clip, sheet, settings);
+    }
+
+    {
+      std::vector<std::uint8_t> gd(std::size_t(22) * 64 * 64 * 3, 33);
+      std::vector<float> pcm(48000 * 2, 0.2f);
+      const tela_video plain_guide{gd.data(), 22, 64, 64, 24.f, 0.0, pcm.data(), 48000, 48000, 2, 0};
+      tela_inputs in{};
+      in.prompt = "prompt-only cache";
+      in.guides = &plain_guide, in.guide_count = 1;
+      in.width = 128, in.height = 128, in.frames = 22;
+      engine::PackSettings settings;
+      settings.audio_mode = engine::AudioMode::generate;
+      const engine::Geometry g_plain = engine::geometry(in, settings);
+      Counts counts;
+      engine::Cache cache("prompt-only-v1", stand_ins(counts));
+      bool is_hit = false;
+      std::string log = logged([&] { is_hit = cache.refresh(in, g_plain).is_hit; });
+      expect_log(log, "prompt=miss sheet=miss guide=miss sound=miss");
+      log = logged([&] { is_hit = cache.refresh(in, g_plain).is_hit; });
+      expect_log(log, "prompt=hit sheet=hit guide=hit sound=hit");
+      engine::PackSettings flipped_ps = settings;
+      flipped_ps.prompt_refs.guides = {0};
+      const engine::Geometry g_prompt = engine::geometry(in, flipped_ps);
+      log = logged([&] { is_hit = cache.refresh(in, g_prompt).is_hit; });
+      expect_log(log, "prompt=hit sheet=hit guide=miss sound=miss");
+      expect_counts("prompt-only toggle", counts, 1, 0, 2, 1);
+
+      Counts gaze_counts;
+      engine::Cache gaze_cache("prompt-only-gaze-v1", stand_ins(gaze_counts));
+      const engine::PromptCacheKey gaze_pk{0, true, false};
+      log = logged([&] { (void)gaze_cache.refresh(in, g_plain, false, nullptr, gaze_pk); });
+      expect_log(log, "prompt=miss sheet=miss guide=miss sound=miss");
+      log = logged([&] { (void)gaze_cache.refresh(in, g_prompt, false, nullptr, gaze_pk); });
+      expect_log(log, "prompt=miss sheet=hit guide=miss sound=miss");
+      expect_counts("gaze prompt-only toggle busts prompt", gaze_counts, 2, 0, 2, 1);
+
+      std::vector<std::uint8_t> sh0(64 * 64 * 3, 12);
+      std::vector<std::uint8_t> sh1(64 * 64 * 3, 77);
+      const tela_picture pics[2] = {{sh0.data(), 64, 64, 0.0, 0}, {sh1.data(), 64, 64, 0.0, 0}};
+      tela_inputs pin_in{};
+      pin_in.prompt = "pinned unpinned toggle";
+      pin_in.sheets = pics, pin_in.sheet_count = 2;
+      pin_in.width = 128, pin_in.height = 128, pin_in.frames = 22;
+      engine::PackSettings pin_ps;
+      pin_ps.audio_mode = engine::AudioMode::generate;
+      pin_ps.pins = {0, -1};
+      engine::KeyframeInputs kf{};
+      kf.pinned = {pics[0]};
+      const engine::Geometry g_pin_plain = engine::geometry(pin_in, pin_ps, &kf);
+      engine::PackSettings pin_prompt_ps = pin_ps;
+      pin_prompt_ps.prompt_refs.sheets = {1};
+      const engine::Geometry g_pin_prompt = engine::geometry(pin_in, pin_prompt_ps, &kf);
+      Counts pin_counts;
+      int kf_calls = 0;
+      engine::Encoders pin_enc = stand_ins(pin_counts);
+      pin_enc.keyframes = [&](const engine::KeyframeInputs&, const engine::Geometry& g) {
+        ++kf_calls;
+        const int h = g.height / 16, w = g.width / 16;
+        return std::vector<engine::Keyframe>{{0, std::vector<float>(std::size_t(24) * h * w, 0.5f), 1, h, w}};
+      };
+      engine::Cache pin_cache("prompt-only-pin-v1", std::move(pin_enc));
+      log = logged([&] { (void)pin_cache.refresh(pin_in, g_pin_plain, false, &kf); });
+      expect_log(log, "prompt=miss sheet=miss guide=miss sound=miss keyframes=miss");
+      log = logged([&] { (void)pin_cache.refresh(pin_in, g_pin_prompt, false, &kf); });
+      expect_log(log, "prompt=hit sheet=miss guide=hit sound=hit keyframes=hit");
+      expect_counts("unpinned sheet :prompt toggle", pin_counts, 1, 2, 0, 0);
+      check::require(kf_calls == 1, "unpinned sheet :prompt toggle keeps keyframes cached");
     }
   });
 }

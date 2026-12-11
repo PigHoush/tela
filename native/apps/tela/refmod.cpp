@@ -34,6 +34,8 @@ engine::RefModSource parse_source(const std::string& spec) {
   const ParsedRef ref = parse_ref_spec(spec);
   if (ref.window_mask != 0)
     throw std::runtime_error("refmod: --ref does not accept a :w<spec> window-scope suffix in '" + spec + "'");
+  if (ref.prompt_only)
+    throw std::runtime_error("refmod: --ref does not accept :prompt in '" + spec + "'; refmod needs VAE latents");
   const engine::RefModKind kind = ref.kind == RefKind::video ? engine::RefModKind::video
                                                              : (ref.kind == RefKind::audio ? engine::RefModKind::audio
                                                                                            : engine::RefModKind::image);

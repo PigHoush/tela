@@ -43,6 +43,13 @@ struct ControlSpec {
   bool operator==(const ControlSpec&) const = default;
 };
 
+struct PromptRefs {
+  std::vector<int> sheets;
+  std::vector<int> guides;
+  bool empty() const noexcept { return sheets.empty() && guides.empty(); }
+  bool operator==(const PromptRefs&) const = default;
+};
+
 inline void validate_control_schedule(const ControlSchedule& s) {
   if (!(std::isfinite(s.strength) && s.strength >= 0.f))
     throw parse::ValidationError("controlnet: strength must be finite and 0 or more", "controlnet");
@@ -91,6 +98,7 @@ struct Options {
   std::optional<UpscalerSpec> upscaler;
   ControlSpec controlnet;
   std::filesystem::path control;
+  PromptRefs prompt_refs;
   std::vector<std::string> extra;
   std::vector<OptionEvent> history;
   bool has_reset = false;
@@ -132,6 +140,7 @@ UpscalerSpec parse_upscaler_spec(std::string_view key, std::string_view value);
 ControlSpec parse_control_spec(std::string_view key, std::string_view value);
 void validate_control(const Options& opts, const ModelSpec& spec, bool require_media = true);
 void validate_dials(const Options& opts, const ModelSpec& spec);
+void validate_prompt_refs(const Options& opts, const ModelSpec& spec);
 using parse::ValidationError;
 
 std::span<const OptionDef> option_defs() noexcept;

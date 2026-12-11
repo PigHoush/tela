@@ -109,6 +109,25 @@ void apply_quant(Options& opts, std::string_view value) {
   }
 }
 
+void apply_prompt_refs(Options& opts, std::string_view key, std::string_view value) {
+  opts.prompt_refs = {};
+  const std::string_view trimmed = trim(value);
+  const std::string low = ascii_lower(trimmed);
+  if (trimmed.empty() || low == "none" || low == "off") return;
+  for (const std::string_view raw_tok : split(trimmed, ',')) {
+    const std::string_view tok = trim(raw_tok);
+    if (tok.size() < 2) fail(key, value, "wanted none or comma-separated s<index>/g<index> entries");
+    const char tag = tok[0] == 'S' ? 's' : (tok[0] == 'G' ? 'g' : tok[0]);
+    if (tag != 's' && tag != 'g') fail(key, value, "wanted s<index> or g<index> entries");
+    const int idx = number<int>(key, value, tok.substr(1));
+    if (idx < 0) fail(key, value, "indices must be 0 or more");
+    std::vector<int>& dst = (tag == 's') ? opts.prompt_refs.sheets : opts.prompt_refs.guides;
+    if (std::find(dst.begin(), dst.end(), idx) == dst.end()) dst.push_back(idx);
+  }
+  std::sort(opts.prompt_refs.sheets.begin(), opts.prompt_refs.sheets.end());
+  std::sort(opts.prompt_refs.guides.begin(), opts.prompt_refs.guides.end());
+}
+
 void apply_pair(Options& opts, std::string_view pair, RepeatState& seen);
 
 void apply_preset(Options& opts, std::string_view value, RepeatState& seen, bool is_auto) {
@@ -309,6 +328,10 @@ bool apply_option(Options& opts, std::string_view norm, std::string_view value, 
     parse::set_opt_path(opts.control, norm, value);
     return true;
   }
+  if (norm == "prompt-refs") {
+    apply_prompt_refs(opts, norm, value);
+    return true;
+  }
   return false;
 }
 
@@ -351,6 +374,7 @@ std::span<const OptionDef> option_defs() noexcept {
       {"controlnet", OptionKind::model_asset, HttpPolicy::bare_model_id, OptionRole::none, "model_patches", false,
        false, true},
       {"control", OptionKind::media_input, HttpPolicy::upload_only},
+      {"prompt-refs", OptionKind::text, HttpPolicy::deny},
   };
   return k_defs;
 }
@@ -604,6 +628,12 @@ void validate_dials(const Options& opts, const ModelSpec& spec) {
   if (opts.dials.empty() || spec.supports_dials) return;
   const std::string family = (spec.family && *spec.family) ? std::string(spec.family) : std::string("this model");
   throw ValidationError("dial: " + family + " does not support --dial", "dial");
+}
+
+void validate_prompt_refs(const Options& opts, const ModelSpec& spec) {
+  if (opts.prompt_refs.empty() || spec.supports_prompt_refs) return;
+  const std::string family = (spec.family && *spec.family) ? std::string(spec.family) : std::string("this model");
+  throw ValidationError("refs: " + family + " does not support :prompt references", "refs");
 }
 
 gpu::Profile pick_profile(const gpu::Facts& facts, const Options& opts) {

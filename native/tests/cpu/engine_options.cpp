@@ -646,6 +646,22 @@ int main() {
       require(!parse({"ref-vlm-drop=off"}).codec_opsd.is_vlm_drop &&
                   parse({"ref-vlm-drop=off", "ref-vlm-drop=on"}).codec_opsd.is_vlm_drop,
               "ref-vlm-drop toggles is_vlm_drop");
+      const model::Options pr = parse({"prompt-refs=s2,g0,s0,s2"});
+      require(pr.prompt_refs.sheets == std::vector<int>({0, 2}) && pr.prompt_refs.guides == std::vector<int>({0}) &&
+                  pr.pack.prompt_refs == pr.prompt_refs && parse({"prompt-refs=none"}, pr).pack.prompt_refs.empty(),
+              "prompt-refs parses sorted unique sheet/guide indices and clears on none");
+      expect_rejected("prompt-refs=x0", "prompt-refs");
+      expect_rejected("prompt-refs=s-1", "prompt-refs");
+      expect_rejected("ref-vae=off", "ref-vae");
+      {
+        const engine::ModelSpec unsup{.family = "seedvr2", .supports_prompt_refs = false};
+        const engine::ModelSpec sup{.family = "h3", .supports_prompt_refs = true};
+        require(check::error_of([&] { engine::validate_prompt_refs(pr, unsup); }).find("does not support") !=
+                        std::string::npos &&
+                    check::error_of([&] { engine::validate_prompt_refs(pr, sup); }).empty() &&
+                    check::error_of([&] { engine::validate_prompt_refs(engine::Options{}, unsup); }).empty(),
+                "validate_prompt_refs rejects unsupported families and accepts supports_prompt_refs=true");
+      }
       const model::Options pf = parse({"ref-tokens=full"}, p2);
       require(pf.codec_opsd.mode == engine::RefTokensMode::full && !pf.codec_opsd.is_enabled, "ref-tokens=full disables pruning");
     }
@@ -794,6 +810,23 @@ int main() {
                   bundle.sheets[0].window_mask == 1ull && bundle.guides.size() == 1,
               "parse_refs keeps :max on the image sheet only");
 
+      const cli::ParsedRef prompt_ref = cli::parse_ref_spec("mood.png:1mp:prompt");
+      const cli::ParsedRef prompt_first = cli::parse_ref_spec("mood.png:prompt:1mp");
+      const cli::ParsedRef prompt_max = cli::parse_ref_spec("mood.png:prompt:max");
+      require(prompt_ref.prompt_only && prompt_ref.mp == 1.0 && prompt_first.prompt_only && prompt_first.mp == 1.0 &&
+                  prompt_max.prompt_only && prompt_max.short_edge == cli::k_ref_max_short_edge &&
+                  prompt_ref.path == "mood.png",
+              ":prompt parses in any suffix order alongside :size or :max");
+      const cli::ParsedRef prompt_clip = cli::parse_ref_spec("clip.mp4:0.23mp:prompt:w1");
+      require(prompt_clip.prompt_only && prompt_clip.window_mask == 2ull && prompt_clip.mp == 0.23,
+              ":prompt composes with a video size and window scope");
+      const cli::RefBundle prompt_bundle = cli::parse_refs({"a.png", "b.png:prompt", "c.mp4:prompt"});
+      require(prompt_bundle.sheets.size() == 2 && !prompt_bundle.sheets[0].prompt_only &&
+                  prompt_bundle.sheets[1].prompt_only && prompt_bundle.guides.size() == 1 &&
+                  prompt_bundle.guides[0].prompt_only && prompt_bundle.has_prompt_refs() &&
+                  cli::prompt_refs_value(prompt_bundle) == "s1,g0" &&
+                  cli::prompt_refs_value(bundle) == "none",
+              "parse_refs preserves per-ref prompt_only state and formats prompt-refs indices");
       engine::Picture pic;
       pic.width = 4096, pic.height = 2304;
       const std::vector<tela_picture> views = cli::make_sheet_views({pic}, bundle.sheets);
@@ -803,9 +836,13 @@ int main() {
       const std::vector<tela_picture> matched = cli::make_sheet_views({pic}, {cli::SheetRef{}});
       require(matched.size() == 1 && matched[0].megapixels == 0.0,
               "make_sheet_views leaves a plain image ref at the generation area");
+      const cli::ParsedRef colon_name = cli::parse_ref_spec("2026-01-01_12:30.png:prompt");
+      require(colon_name.prompt_only && colon_name.path == "2026-01-01_12:30.png",
+              "parse_ref_spec keeps colons before the extension while peeling :prompt");
       for (const char* bad_ref : {"face.png:max:max", "face.png:match:match", "face.png:max:match",
                                   "face.png:match:0.92mp", "clip.mp4:max", "clip.mp4:match", "voice.wav:max",
-                                  "voice.wav:match"}) {
+                                  "voice.wav:match", "voice.wav:prompt", "face.png:prompt:prompt",
+                                  "face.png:text-only", "face.png:vlm", R"(C:\refs\face.png:text-only)"}) {
         bool threw = false;
         try {
           (void)cli::parse_ref_spec(bad_ref);
@@ -813,6 +850,58 @@ int main() {
           threw = true;
         }
         require(threw, std::string("parse_ref_spec rejects ") + bad_ref);
+      }
+
+      {
+        const std::vector<std::uint8_t> rgb(std::size_t(22) * 64 * 64 * 3, 21);
+        const std::vector<float> clip_pcm(48000 * 2, 0.1f);
+        const std::vector<float> voice_pcm(48000 * 2, 0.3f);
+        const std::vector<tela_video> guides = {
+            {rgb.data(), 22, 64, 64, 24.f, 0.0, clip_pcm.data(), 48000, 48000, 2, 0}};
+        const std::vector<tela_audio_ref> voices = {{voice_pcm.data(), 48000, 48000, 2}};
+        engine::inpaint::CanvasMedia no_canvas;
+        std::vector<float> no_buf;
+
+        tela_inputs alias_in = cli::build_inputs(guides, {}, {}, "p", 128, 128, 22, 1);
+        require(alias_in.audio == clip_pcm.data() && engine::input_audios(alias_in).empty(),
+                "input_audios ignores single-guide scalar audio alias from cli::build_inputs");
+        engine::PackSettings p_auto;
+        p_auto.knots = {1.f, 0.8f, 0.f};
+        p_auto.prompt_refs.guides = {0};
+        engine::resolve_render_audio(alias_in, p_auto, false, no_buf, no_canvas, 0);
+        require(p_auto.audio_mode == engine::AudioMode::generate,
+                "cli::build_inputs single :prompt guide with audio auto-switches default forced to generate");
+        tela_inputs alias_explicit = cli::build_inputs(guides, {}, {}, "p", 128, 128, 22, 1);
+        engine::PackSettings p_exp;
+        p_exp.knots = {1.f, 0.8f, 0.f};
+        p_exp.prompt_refs.guides = {0};
+        require(check::error_of([&] { engine::resolve_render_audio(alias_explicit, p_exp, true, no_buf, no_canvas, 0); })
+                        .find(":prompt") != std::string::npos,
+                "cli::build_inputs single :prompt guide with explicit --audio forced fails fast");
+
+        tela_inputs forced_voice = cli::build_inputs(guides, {}, voices, "p", 128, 128, 22, 1);
+        engine::PackSettings p_voice_forced;
+        p_voice_forced.knots = {1.f, 0.8f, 0.f};
+        p_voice_forced.prompt_refs.guides = {0};
+        engine::resolve_render_audio(forced_voice, p_voice_forced, false, no_buf, no_canvas, 0);
+        const engine::Geometry g_vf = engine::geometry(forced_voice, p_voice_forced);
+        require(p_voice_forced.audio_mode == engine::AudioMode::forced && g_vf.standalone_audios.size() == 1 &&
+                    g_vf.forced_audio().reference_t > 0 &&
+                    engine::forced_audio_source(forced_voice, g_vf.audio_mode, g_vf.is_guide0_prompt_only()).pcm ==
+                        voice_pcm.data(),
+                "cli::build_inputs :prompt guide + standalone voice keeps forced standalone audio");
+
+        tela_inputs gen_voice = cli::build_inputs(guides, {}, voices, "p", 128, 128, 22, 1);
+        engine::PackSettings p_voice_gen;
+        p_voice_gen.knots = {1.f, 0.8f, 0.f};
+        p_voice_gen.audio_mode = engine::AudioMode::generate;
+        p_voice_gen.prompt_refs.guides = {0};
+        engine::resolve_render_audio(gen_voice, p_voice_gen, true, no_buf, no_canvas, 0);
+        const engine::Geometry g_vg = engine::geometry(gen_voice, p_voice_gen);
+        require(g_vg.standalone_audios.size() == 1 && g_vg.has_any_vae_audio() &&
+                    engine::standalone_audios(gen_voice, g_vg.audio_mode, g_vg.is_guide0_prompt_only())[0].pcm ==
+                        voice_pcm.data(),
+                "cli::build_inputs :prompt guide + --ref voice.wav preserves standalone voice under generate");
       }
     }
 

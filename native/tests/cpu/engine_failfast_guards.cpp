@@ -248,6 +248,8 @@ void test_render_compat_matrix() {
   g_remake.is_remake = true;
   engine::Geometry g_ma3 = g_t2v;
   g_ma3.standalone_audios = {{48000, 48000, 40, 0}, {48000, 48000, 40, 0}, {48000, 48000, 40, 0}};
+  engine::Geometry g_prompt_only = g_guide;
+  g_prompt_only.guides[0].is_prompt_only = true;
 
   using AM = engine::AudioMode;
   using AW = engine::AudioWindow;
@@ -277,6 +279,9 @@ void test_render_compat_matrix() {
       {"forced remake silent ok", &g_remake, &single, {.audio_mode = AM::forced}, ""},
       {"multi-video + window ok", &g_mv, &win, {.audio_mode = AM::generate}, ""},
       {"multi-video + pcrg", &g_mv, &single, {.ref_tokens_mode = RT::pcrg, .audio_mode = AM::generate}, "pcrg"},
+      {"prompt-only guide + pcrg", &g_prompt_only, &single, {.ref_tokens_mode = RT::pcrg, .audio_mode = AM::generate}, "pcrg"},
+      {"windowed + prompt-only guide + codec ok", &g_prompt_only, &win, {.ref_tokens_mode = RT::codec, .audio_mode = AM::generate}, ""},
+      {"windowed + prompt-only guide + auto er_sde ok", &g_prompt_only, &win, {.audio_mode = AM::generate, .sampler = S::er_sde, .window_blend = {WBM::auto_}, .steps = 10}, ""},
       {"multi-video + ref-mask", &g_mv, &single, {.has_ref_mask = true, .audio_mode = AM::generate}, "--ref-mask"},
       {"windowed avg + er_sde", &g_t2v, &win, {.audio_mode = AM::generate, .sampler = S::er_sde, .window_blend = {WBM::average}, .steps = 10}, "blended windowing"},
       {"windowed avg + dpmpp_2m", &g_t2v, &win, {.audio_mode = AM::generate, .sampler = S::dpmpp_2m, .window_blend = {WBM::average}, .steps = 10}, "blended windowing"},
@@ -362,6 +367,19 @@ void test_canvas_audio_matrix() {
   engine::resolve_render_audio(ma_eff, ma_pack, false, ma_buf, ma_cm, 73);
   require(ma_pack.audio_mode == AM::generate && ma_buf.empty() && ma_eff.audio == nullptr,
           "N=3 audio_refs auto-switches to generate and does not attach canvas audio");
+
+  for (bool explicit_mode : {false, true}) {
+    tela_inputs cv{};
+    engine::PackSettings cp;
+    cp.audio_mode = AM::forced;
+    cp.prompt_refs.sheets = {0};
+    engine::inpaint::CanvasMedia cm;
+    cm.audio = full_pcm, cm.audio_samples = 48000, cm.audio_rate = 48000;
+    std::vector<float> buf;
+    engine::resolve_render_audio(cv, cp, explicit_mode, buf, cm, 73);
+    require(cp.audio_mode == AM::forced && !buf.empty() && cv.audio == buf.data(),
+            ":prompt sheet with zero guides keeps the canvas audio");
+  }
 }
 
 void test_resident_codec_vram_guard() {

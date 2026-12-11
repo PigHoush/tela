@@ -95,7 +95,7 @@ std::vector<tela_picture> checked_sheets(const tela_inputs& in, const Geometry& 
 
 std::vector<tela_video> checked_guides(const tela_inputs& in, const Geometry& g, const char* stage) {
   if (g.guides.empty()) return {};
-  std::vector<tela_video> guides = input_guides(in, g.audio_mode);
+  std::vector<tela_video> guides = input_guides(in, g.audio_mode, g.is_guide0_prompt_only());
   if (guides.size() != g.guides.size())
     throw std::runtime_error(std::string(stage) + ": guide count does not match geometry");
   return guides;
@@ -103,7 +103,7 @@ std::vector<tela_video> checked_guides(const tela_inputs& in, const Geometry& g,
 
 std::vector<tela_audio_ref> checked_standalone_audios(const tela_inputs& in, const Geometry& g, const char* stage) {
   if (g.standalone_audios.empty()) return {};
-  std::vector<tela_audio_ref> audios = standalone_audios(in, g.audio_mode);
+  std::vector<tela_audio_ref> audios = standalone_audios(in, g.audio_mode, g.is_guide0_prompt_only());
   if (audios.size() != g.standalone_audios.size())
     throw std::runtime_error(std::string(stage) + ": standalone audio count does not match geometry");
   return audios;
@@ -119,7 +119,7 @@ SoundWaves resample_sound_waves(std::span<const tela_video> guides, std::span<co
   SoundWaves waves;
   waves.guides.resize(guides.size());
   for (std::size_t i = 0; i < guides.size(); ++i) {
-    if (guides[i].audio && g_guides[i].audio.cut > 0)
+    if (!g_guides[i].is_prompt_only && guides[i].audio && g_guides[i].audio.cut > 0)
       waves.guides[i] = audio_vae::resample(guides[i].audio, g_guides[i].audio.cut,
                                             guides[i].audio_channels, guides[i].audio_rate);
   }
@@ -577,16 +577,21 @@ void Codecs::start_prep(const tela_inputs& in, const Geometry& g, bool need_guid
   clear_prep();
   const std::vector<tela_video> guides = checked_guides(in, g, "start_prep");
   const std::vector<tela_audio_ref> sa_in = checked_standalone_audios(in, g, "start_prep");
-  if (need_guide && !guides.empty()) {
+  if (need_guide && g.has_any_vae_guide()) {
     impl_->prep_guides_rgb = std::async(std::launch::async, [guides, g_guides = g.guides, is_remake = g.is_remake] {
       std::vector<std::vector<std::uint8_t>> out;
       out.reserve(guides.size());
-      for (std::size_t i = 0; i < guides.size(); ++i)
+      for (std::size_t i = 0; i < guides.size(); ++i) {
+        if (g_guides[i].is_prompt_only) {
+          out.emplace_back();
+          continue;
+        }
         out.push_back(fit_guide_rgb(guides[i], g_guides[i], is_remake));
+      }
       return out;
     });
   }
-  if (need_sound && g.has_any_audio()) {
+  if (need_sound && g.has_any_vae_audio()) {
     impl_->prep_sound_waves = std::async(
         std::launch::async, [guides, g_guides = g.guides, sa_in, g_sa = g.standalone_audios] {
           return resample_sound_waves(guides, g_guides, sa_in, g_sa);
@@ -636,7 +641,10 @@ GazeSet Codecs::gaze(const tela_inputs& in, const Geometry& g, const CodecOpsdSe
   const std::vector<tela_video> guides = checked_guides(in, g, "gaze");
   std::vector<std::future<Gaze>> guide_futs;
   guide_futs.reserve(guides.size());
+  std::vector<std::size_t> gaze_slot(guides.size(), std::size_t(-1));
   for (std::size_t i = 0; i < guides.size(); ++i) {
+    if (g.guides[i].is_prompt_only) continue;
+    gaze_slot[i] = guide_futs.size();
     const tela_video& v = guides[i];
     const GuideGeometry& gg = g.guides[i];
     guide_futs.push_back(std::async(std::launch::async, [v, gg, settings] {
@@ -648,12 +656,15 @@ GazeSet Codecs::gaze(const tela_inputs& in, const Geometry& g, const CodecOpsdSe
   GazeSet out;
   out.sheets.reserve(pics.size());
   for (std::size_t i = 0; i < pics.size(); ++i) {
+    out.sheets.push_back({});
+    if (g.sheets[i].is_prompt_only) continue;
     const int sw = g.sheets[i].width, sh = g.sheets[i].height;
     const std::vector<std::uint8_t> rgb = vae::fit_sheet(pics[i].rgb, pics[i].width, pics[i].height, sw, sh);
-    out.sheets.push_back(codec_gaze(rgb.data(), 1, sh, sw, std::nullopt, settings.is_vlm_drop));
+    out.sheets.back() = codec_gaze(rgb.data(), 1, sh, sw, std::nullopt, settings.is_vlm_drop);
   }
-  out.guides.reserve(guide_futs.size());
-  for (auto& fut : guide_futs) out.guides.push_back(fut.get());
+  out.guides.resize(guides.size());
+  for (std::size_t i = 0; i < guides.size(); ++i)
+    if (gaze_slot[i] != std::size_t(-1)) out.guides[i] = guide_futs[gaze_slot[i]].get();
   return out;
 }
 
@@ -746,7 +757,7 @@ Prompt Codecs::encode_prompt(const tela_inputs& in, const Geometry& g, Arena& ar
       video.frames.reserve(sampled_count);
       for (int i = 0; i < sampled_count; ++i)
         video.frames.push_back({guide_rgbs[gi].data() + std::size_t(i) * fit_frame_bytes, gg.height, gg.width, {}});
-      if (gazes && gi < gazes->guides.size()) {
+      if (gazes && gi < gazes->guides.size() && !gazes->guides[gi].vlm_keep.empty()) {
         video.vision_keep = guide_vlm_keep(gazes->guides[gi], gg.frames, gg.height / 32, gg.width / 32,
                                            (sampled_count + 1) / 2, 24.0, 2.0);
       }
@@ -759,7 +770,7 @@ Prompt Codecs::encode_prompt(const tela_inputs& in, const Geometry& g, Arena& ar
     cur_vkeep.reserve(fitted.size());
     for (const Impl::PrefixSheet& fs : fitted) {
       const int src = fs.label_index - 1;
-      if (src >= 0 && std::size_t(src) < gazes->sheets.size())
+      if (src >= 0 && std::size_t(src) < gazes->sheets.size() && !gazes->sheets[src].vlm_keep.empty())
         cur_vkeep.push_back(sheet_vlm_keep(gazes->sheets[src], fs.height / 32, fs.width / 32));
       else
         cur_vkeep.emplace_back();
@@ -811,11 +822,19 @@ Prompt Codecs::encode_prompt(const tela_inputs& in, const Geometry& g, Arena& ar
 std::vector<Sheet> Codecs::encode_sheets(const tela_inputs& in, const Geometry& g, Arena& arena, cudaStream_t stream) {
   const std::vector<tela_picture> pics = checked_sheets(in, g, "encode_sheets");
   if (pics.empty()) return {};
-  impl_->release_text_scratch();
-  vae::Encoder& enc = impl_->ensure_video_enc();
   std::vector<Sheet> out;
   out.reserve(pics.size());
+  if (!g.has_any_vae_sheet()) {
+    for (const SheetGeometry& sg : g.sheets) out.push_back({{}, sg.height / 16, sg.width / 16, {}});
+    return out;
+  }
+  impl_->release_text_scratch();
+  vae::Encoder& enc = impl_->ensure_video_enc();
   for (std::size_t i = 0; i < pics.size(); ++i) {
+    if (g.sheets[i].is_prompt_only) {
+      out.push_back({{}, g.sheets[i].height / 16, g.sheets[i].width / 16, {}});
+      continue;
+    }
     const int sw = g.sheets[i].width, sh = g.sheets[i].height;
     const std::vector<std::uint8_t> rgb = vae::fit_sheet(pics[i].rgb, pics[i].width, pics[i].height, sw, sh);
     ensure_arena(arena, enc.scratch_bytes(1, sh, sw));
@@ -873,19 +892,34 @@ std::vector<Guide> Codecs::encode_guides(const tela_inputs& in, const Geometry& 
     impl_->prep_guides_rgb.reset();
     return {};
   }
+  std::vector<Guide> out;
+  out.reserve(guides.size());
+  if (!g.has_any_vae_guide()) {
+    impl_->prep_guides_rgb.reset();
+    for (const GuideGeometry& gg : g.guides)
+      out.push_back({{}, vae::Encoder::latent_frames(gg.frames), gg.height / 16, gg.width / 16, {}, {}});
+    return out;
+  }
   const std::vector<std::vector<std::uint8_t>> rgbs = await_or_run(impl_->prep_guides_rgb, [&] {
     std::vector<std::vector<std::uint8_t>> out;
     out.reserve(guides.size());
-    for (std::size_t i = 0; i < guides.size(); ++i)
+    for (std::size_t i = 0; i < guides.size(); ++i) {
+      if (g.guides[i].is_prompt_only) {
+        out.emplace_back();
+        continue;
+      }
       out.push_back(fit_guide_rgb(guides[i], g.guides[i], g.is_remake));
+    }
     return out;
   });
   impl_->release_text_scratch();
   vae::Encoder& enc = impl_->ensure_video_enc();
-  std::vector<Guide> out;
-  out.reserve(guides.size());
   for (std::size_t i = 0; i < guides.size(); ++i) {
     const GuideGeometry& gg = g.guides[i];
+    if (gg.is_prompt_only) {
+      out.push_back({{}, vae::Encoder::latent_frames(gg.frames), gg.height / 16, gg.width / 16, {}, {}});
+      continue;
+    }
     ensure_arena(arena, enc.scratch_bytes(gg.frames, gg.height, gg.width));
     std::vector<float> latent = enc.encode(rgbs[i].data(), gg.frames, gg.height, gg.width,
                                                  arena.at(0), arena.capacity(), stream);
@@ -916,12 +950,12 @@ Sound Codecs::encode_sound(const tela_inputs& in, const Geometry& g, Arena& aren
   const std::vector<tela_video> guides = checked_guides(in, g, "encode_sound");
   const std::vector<tela_audio_ref> sa_in = checked_standalone_audios(in, g, "encode_sound");
   const bool need_remake_sound = g.is_remake && g.audio_t > 0 && g.target_audio_samples > 0;
-  if (!g.has_any_audio() && !need_remake_sound) {
+  if (!g.has_any_vae_audio() && !need_remake_sound) {
     impl_->prep_sound_waves.reset();
     return Sound{};
   }
   SoundWaves waves;
-  if (g.has_any_audio()) {
+  if (g.has_any_vae_audio()) {
     waves = await_or_run(impl_->prep_sound_waves, [&] {
       return resample_sound_waves(guides, g.guides, sa_in, g.standalone_audios);
     });
@@ -947,13 +981,14 @@ Sound Codecs::encode_sound(const tela_inputs& in, const Geometry& g, Arena& aren
     return Sound{{}, {}, AudioTrack{std::move(full), g.audio_t}};
   }
 
-  const bool guide_is_target = g.guides.size() == 1 && g.standalone_audios.empty();
+  const bool guide_is_target = g.guides.size() == 1 && !g.guides[0].is_prompt_only && g.standalone_audios.empty();
   const bool standalone_is_target = g.standalone_audios.size() == 1;
   int max_steps = 0;
   auto track_max = [&](int rt, bool is_target) {
     if (rt > 0) max_steps = std::max(max_steps, is_target ? std::max(rt, g.audio_t) : rt);
   };
-  for (const GuideGeometry& gg : g.guides) track_max(gg.audio.reference_t, guide_is_target);
+  for (const GuideGeometry& gg : g.guides)
+    if (!gg.is_prompt_only) track_max(gg.audio.reference_t, guide_is_target);
   for (const AudioGeometry& ag : g.standalone_audios) track_max(ag.reference_t, standalone_is_target);
   ensure_arena(arena, audio_vae::scratch_bytes(aud, max_steps));
   Sound out;
@@ -968,7 +1003,8 @@ Sound Codecs::encode_sound(const tela_inputs& in, const Geometry& g, Arena& aren
   };
   out.guide_refs.resize(g.guides.size());
   for (std::size_t i = 0; i < g.guides.size(); ++i)
-    out.guide_refs[i] = encode_track(waves.guides[i], g.guides[i].audio, guide_is_target);
+    if (!g.guides[i].is_prompt_only)
+      out.guide_refs[i] = encode_track(waves.guides[i], g.guides[i].audio, guide_is_target);
   out.standalone_refs.resize(g.standalone_audios.size());
   for (std::size_t i = 0; i < g.standalone_audios.size(); ++i)
     out.standalone_refs[i] = encode_track(waves.standalone[i], g.standalone_audios[i], standalone_is_target);
@@ -1004,19 +1040,22 @@ std::pair<std::vector<float>, int> Codecs::encode_audio_ref(const float* pcm, in
 std::size_t Codecs::encode_scratch_bytes(const Geometry& g, bool need_prompt, bool need_sheet, bool need_guide,
                                          bool need_sound, bool need_keyframes) const {
   std::size_t vae_need = 0;
-  if (need_guide && !g.guides.empty()) {
+  if (need_guide && g.has_any_vae_guide()) {
     vae::Encoder& enc = impl_->ensure_video_enc();
     for (const GuideGeometry& gg : g.guides)
-      vae_need = std::max(vae_need, enc.scratch_bytes(gg.frames, gg.height, gg.width));
+      if (!gg.is_prompt_only) vae_need = std::max(vae_need, enc.scratch_bytes(gg.frames, gg.height, gg.width));
   }
-  if (need_sheet && !g.sheets.empty()) {
+  if (need_sheet && g.has_any_vae_sheet()) {
     vae::Encoder& enc = impl_->ensure_video_enc();
-    for (const SheetGeometry& s : g.sheets) vae_need = std::max(vae_need, enc.scratch_bytes(1, s.height, s.width));
+    for (const SheetGeometry& s : g.sheets)
+      if (!s.is_prompt_only) vae_need = std::max(vae_need, enc.scratch_bytes(1, s.height, s.width));
   }
   if (need_keyframes && g.has_keyframes()) {
     vae_need = std::max(vae_need, impl_->ensure_video_enc().scratch_bytes(1, g.height, g.width));
   }
-  if (need_sound && g.audio_t > 0) vae_need = std::max(vae_need, std::size_t(750) << 20);
+  const bool need_remake_sound = g.is_remake && g.audio_t > 0 && g.target_audio_samples > 0;
+  if (need_sound && g.audio_t > 0 && (g.has_any_vae_audio() || need_remake_sound))
+    vae_need = std::max(vae_need, std::size_t(750) << 20);
 
   std::size_t text_need = 0;
   if (need_prompt) {
@@ -1227,11 +1266,12 @@ Decoded Codecs::decode(const model::Result& result, const model::Request& reques
     const std::size_t target_samples = std::size_t(std::nearbyint(out.frame_count / 24.0 * audio_vae::k_sample_rate));
     if (out.audio.size() > target_samples * 2) out.audio.resize(target_samples * 2);
     if (is_partial_audio_lock(audio_mode, audio_window))
-      splice_audio_window(out.audio, out.audio_rate, forced_audio_source(in, g.audio_mode), g.forced_audio().cut,
+      splice_audio_window(out.audio, out.audio_rate,
+                          forced_audio_source(in, g.audio_mode, g.is_guide0_prompt_only()), g.forced_audio().cut,
                           audio_window);
     return out;
   }
-  const tela_audio_ref src = forced_audio_source(in, g.audio_mode);
+  const tela_audio_ref src = forced_audio_source(in, g.audio_mode, g.is_guide0_prompt_only());
   const int cut = g.forced_audio().cut;
   if (src.pcm && cut > 0) {
     out.audio_rate = src.rate;

@@ -89,6 +89,7 @@ Each media type is numbered **1-based in CLI `--ref` order** and keeps the same 
 
 - **Splitting identity vs motion in `retention_analysis:`:** Lock identity from `<Picture 1>` with `fully_preserved`, lock motion/camera/framing/lighting from `<Video 1>` with `attribute_transfer`, and copy original sound from `<Audio 1>` with `fully_copy`.
 - **Using `--canvas` / `--audio <path>`:** Neither `--canvas` nor `--audio <path>` creates `<Video 1>` or `<Audio 1>` tags, and Qwen3-VL sees only the text prompt plus `--ref` images (so briefly state the scene lighting in compact `--canvas`/`--facefix` prompts).
+- **Prompt-only references (`--ref <path>:prompt`):** Image and video refs with `:prompt` still keep their 1-based `<Picture K>` / `<Video K>` tags in Qwen3-VL for semantic guidance while skipping VAE latent encoding and DiT reference rows (ideal for mood/style/lighting refs that should not anchor pixels or consume DiT attention).
 - **Using `--refmod`:** Pre-encoded RefMods inject directly into DiT latent space (bypassing Qwen3-VL), so visual and bundled audio items condition implicitly even without `<Picture K>` or `<Audio K>` tags. In `Viggle Remake`, Qwen3-VL runs text-only, so keeping `<Picture 1>` in a Remake prompt works cleanly with a visual `--refmod`.
 
 ---

@@ -493,7 +493,8 @@ class H3Pipeline final : public engine::Pipeline {
             .supports_video = has_audio,
             .supports_audio = has_audio,
             .supports_controlnet = has_audio,
-            .supports_dials = true};
+            .supports_dials = true,
+            .supports_prompt_refs = true};
   }
 
   engine::RenderMeta meta() const override {
@@ -1137,7 +1138,8 @@ const engine::Family& family() {
                                  .supports_video = has_audio,
                                  .supports_audio = has_audio,
                                  .supports_controlnet = has_audio,
-                                 .supports_dials = true};
+                                 .supports_dials = true,
+                                 .supports_prompt_refs = true};
       },
       .options = &model::option_defs,
       .validate = &validate_options,

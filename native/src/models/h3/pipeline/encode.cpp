@@ -101,6 +101,10 @@ void apply_ref_mask_override(engine::Guide& g0, const fs::path& mask_path, int g
 
 model::Request pack_pcrg(const engine::Encoded& encoded, const tela_inputs& eff, const engine::Geometry& geometry,
                          const model::Options& options) {
+  if (geometry.guides.empty() || geometry.guides[0].is_prompt_only)
+    throw std::runtime_error(
+        "--ref-tokens pcrg scores the first guide video's VAE latents, but that guide is :prompt; drop "
+        ":prompt from the first guide or use --ref-tokens full");
   engine::Encoded pruned = encoded;
   engine::Guide& g0 = pruned.guides.at(0);
   const int ph = g0.h / 2, pw = g0.w / 2, cells = ph * pw;
@@ -146,7 +150,7 @@ model::Request pack_gaze(const engine::Encoded& encoded, const engine::GazeSet& 
   }
   for (std::size_t i = 0; i < std::min(pruned.guides.size(), gazes.guides.size()); ++i)
     pruned.guides[i].keep = gazes.guides[i].keep;
-  if (pruned.guides.size() == 1)
+  if (pruned.guides.size() == 1 && !geometry.guides[0].is_prompt_only)
     apply_ref_mask_override(pruned.guides[0], options.codec_opsd.ref_mask, geometry.guides[0].frames, false);
   model::Request req = engine::pack(pruned, eff, options.pack);
   int sh_kept = 0, sh_tot = 0, gd_kept = 0, gd_tot = 0;
@@ -236,7 +240,7 @@ ConditioningResult run_conditioning(const model::Options& opts, model::Model& mo
                                     engine::Cache& cache, cudaStream_t stream, RenderState& s,
                                     engine::RenderResult& out) {
   ConditioningResult cond;
-  cond.has_guide = s.geometry.has_guides();
+  cond.has_guide = s.geometry.has_any_vae_guide();
   cond.is_pcrg = cond.has_guide && (opts.codec_opsd.mode == engine::RefTokensMode::pcrg);
 
   const auto mark = Clock::now();
@@ -575,12 +579,13 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
 
 void run_conditioning_and_pack(const model::Options& opts, model::Model& model, engine::Codecs& codecs,
                                engine::Cache& cache, cudaStream_t stream, RenderState& s, engine::RenderResult& out) {
-  const bool need_video_enc = !s.geometry.sheets.empty() || s.geometry.has_guides() || s.geometry.has_keyframes() ||
-                              (s.canvas.active && s.canvas.encoded.latent.empty()) || !opts.controlnet.path.empty();
+  const bool need_video_enc = s.geometry.has_any_vae_sheet() || s.geometry.has_any_vae_guide() ||
+                              s.geometry.has_keyframes() || (s.canvas.active && s.canvas.encoded.latent.empty()) ||
+                              !opts.controlnet.path.empty();
   const bool skip_decode = !opts.is_decode || opts.stop_after_step > 0;
   const bool use_dwd = !opts.dwd_adapter.empty();
   const bool need_image_dec = !skip_decode && !use_dwd && s.geometry.video_t == 1 && !opts.image_vae.empty();
-  const bool need_audio = s.geometry.has_any_audio() ||
+  const bool need_audio = s.geometry.has_any_vae_audio() ||
                           (!skip_decode && s.eff_pack.needs_audio_decode() && s.geometry.audio_t > 0) ||
                           (s.geometry.is_remake && s.geometry.audio_t > 0 && s.geometry.target_audio_samples > 0);
   codecs.check_required(need_video_enc, !skip_decode && !use_dwd && !need_image_dec, need_image_dec, need_audio);

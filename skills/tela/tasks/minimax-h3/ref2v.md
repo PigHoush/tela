@@ -30,6 +30,7 @@ tela render \
 
 - **Silent guide video?** Pass `--audio generate` (synthesize new audio) or `--audio none` (mute). `--audio forced` fails fast on silent guides outside `--remake`.
 - **External audio track?** Pass `--audio /abs/voice.wav` (or `--ref /abs/voice.wav` for a single voice reference).
+- **Prompt-only semantic ref (`:prompt`):** Append `:prompt` to any image or video `--ref` (e.g. `--ref mood.jpg:prompt` or `--ref clip.mp4:0.23mp:prompt`, order-independent with size/`:w<spec>`) to feed `<Picture K>`/`<Video K>` to Qwen3-VL while skipping its VAE encode and DiT reference rows (rejected on standalone audio, `tela refmod`, `--remake`, and pinned `--pins` slots).
 - **Optional CodecOPSD token pruning (faster long guides):** Add `--ref-tokens codec --lora codecopsd_minimax_h3_ref2va.safetensors:1.0:ref` (requires `codec_gazer=ok` in `tela doctor`; stops upfront without its `:ref` LoRA, which runs as a runtime reference-row branch on INT8, INT4, and NVFP4 checkpoints). Default drops 70% of redundant video ref tokens (`codec:0.70`); disable VLM-side drop with `--ref-vlm-drop off`.
 
 ### 2. `Viggle Remake` Sheet Swap & Partial `--pins`

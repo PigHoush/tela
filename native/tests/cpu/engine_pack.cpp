@@ -1401,5 +1401,119 @@ int main() {
       ts.dial_shift.clear();
       check::require(engine::pack(e, in, ts).dial_shift.empty(), "empty dial_shift stays empty");
     }
+
+    {
+      engine::PackSettings ts;
+      ts.megapixels = 0.5;
+      ts.audio_mode = engine::AudioMode::none;
+      ts.knots = {1.f, 0.8f, 0.f};
+      ts.prompt_refs.sheets = {1};
+      const std::uint8_t dummy[128 * 128 * 3] = {};
+      const tela_picture sheet{dummy, 128, 128, 0.0, 0};
+      const tela_picture sheets[3] = {sheet, sheet, sheet};
+      tela_inputs in{};
+      in.sheets = sheets, in.sheet_count = 3;
+      in.width = 256, in.height = 256, in.frames = 1, in.seed = 42;
+      const engine::Geometry g = engine::geometry(in, ts);
+      check::require(g.sheets.size() == 3 && !g.sheets[0].is_prompt_only && g.sheets[1].is_prompt_only &&
+                         !g.sheets[2].is_prompt_only && g.has_any_vae_sheet(),
+                     "geometry keeps per-sheet prompt-only flags in ref order");
+      engine::PackSettings oob = ts;
+      oob.prompt_refs.sheets = {5};
+      check::require(check::error_of([&] { (void)engine::geometry(in, oob); }).find("out of range") != std::string::npos,
+                     "geometry rejects out-of-range prompt-refs sheet index");
+      engine::PackSettings unpinned = ts;
+      unpinned.pins = {0, -1, 2};
+      tela_inputs pinned_video = in;
+      pinned_video.frames = 73;
+      const engine::Geometry g_unpinned = engine::geometry(pinned_video, unpinned);
+      check::require(g_unpinned.sheets.size() == 3 && g_unpinned.sheets[1].is_prompt_only,
+                     "an unpinned :prompt sheet is allowed when --pins leaves that slot at none");
+      engine::Encoded e;
+      e.prompt.tags.assign(8, 1);
+      e.prompt.states.resize(std::size_t(8) * model::text_dim, __nv_bfloat16(0.125f));
+      const int sh = g.sheets[0].height / 16, sw = g.sheets[0].width / 16;
+      const std::vector<float> latent(std::size_t(24) * sh * sw, 0.25f);
+      e.sheets = {{latent, sh, sw}, {{}, sh, sw}, {latent, sh, sw}};
+      const model::Request r = engine::pack(e, in, ts);
+      std::vector<const layout::Segment*> refs;
+      for (const auto& seg : r.layout.segments)
+        if (seg.kind == Kind::ref_img) refs.push_back(&seg);
+      check::require(refs.size() == 2, "mixed refs emit exactly two ref_img segments, not three");
+      check::require(refs[0]->begin == 8 && refs[0]->end == 8 + sh * sw / 4 &&
+                         refs[1]->begin == refs[0]->end && refs[1]->end == refs[1]->begin + sh * sw / 4,
+                     "prompt-only sheet consumes no DiT rows or cursor between the two VAE sheets");
+      check::require(r.cond_video.size() == std::size_t(2) * (sh / 2) * (sw / 2) * 96,
+                     "cond_video holds exactly the two VAE-encoded sheets");
+
+      engine::PackSettings all_ts = ts;
+      all_ts.prompt_refs.sheets = {0, 1, 2};
+      const engine::Geometry g_all = engine::geometry(in, all_ts);
+      check::require(g_all.sheets.size() == 3 && !g_all.has_any_vae_sheet() && g_all.sheets[0].is_prompt_only &&
+                         g_all.sheets[2].is_prompt_only,
+                     "all prompt-only sheets clear has_any_vae_sheet");
+      engine::Encoded e_all;
+      e_all.prompt = e.prompt;
+      e_all.sheets = {{}, {}, {}};
+      const model::Request r_all = engine::pack(e_all, in, all_ts);
+      const bool any_ref = std::any_of(r_all.layout.segments.begin(), r_all.layout.segments.end(),
+                                       [](const auto& seg) { return seg.kind == Kind::ref_img; });
+      check::require(!any_ref && r_all.cond_video.empty(), "all prompt-only sheets emit no reference rows at all");
+      tela_inputs pinned_in = in;
+      pinned_in.frames = 73;
+      engine::PackSettings pins = ts;
+      pins.pins = {0, 1, 2};
+      check::require(check::error_of([&] { (void)engine::pack(e, pinned_in, pins); }).find(":prompt") != std::string::npos,
+                     "--pins rejects a prompt-only sheet");
+    }
+
+    {
+      std::vector<std::uint8_t> gd(std::size_t(22) * 64 * 64 * 3, 41);
+      std::vector<float> pcm(48000 * 2, 0.2f);
+      const tela_video plain_guide{gd.data(), 22, 64, 64, 24.f, 0.0, pcm.data(), 48000, 48000, 2, 0};
+      tela_inputs in{};
+      in.prompt = "prompt-only guide";
+      in.guides = &plain_guide, in.guide_count = 1;
+      in.width = 128, in.height = 128, in.frames = 22;
+      engine::PackSettings forced;
+      forced.knots = {1.f, 0.8f, 0.f};
+      forced.prompt_refs.guides = {0};
+      check::require(forced.audio_mode == engine::AudioMode::forced, "forced audio is the default");
+      engine::inpaint::CanvasMedia no_canvas;
+      std::vector<float> no_buf;
+      tela_inputs eff = in;
+      engine::PackSettings auto_audio = forced;
+      engine::resolve_render_audio(eff, auto_audio, false, no_buf, no_canvas, 0);
+      check::require(auto_audio.audio_mode == engine::AudioMode::generate,
+                     "a :prompt guide auto-switches the default forced audio to generate");
+      tela_inputs explicit_in = eff;
+      engine::PackSettings explicit_forced = forced;
+      check::require(check::error_of([&] { engine::resolve_render_audio(explicit_in, explicit_forced, true, no_buf, no_canvas, 0); })
+                             .find(":prompt") != std::string::npos,
+                     "an explicit --audio forced with a :prompt guide fails fast");
+
+      const engine::Geometry g = engine::geometry(eff, auto_audio);
+      check::require(g.guides.size() == 1 && g.guides[0].is_prompt_only && !g.has_any_vae_guide() &&
+                         g.guides[0].audio.cut > 0 && g.total_ref_audio_t() == 0 && g.has_any_audio() &&
+                         !g.has_any_vae_audio(),
+                     "a :prompt guide keeps its prompt soundtrack metadata but contributes no VAE audio rows");
+      engine::Encoded e;
+      e.prompt.tags.assign(8, 1);
+      e.prompt.states.resize(std::size_t(8) * model::text_dim, __nv_bfloat16(0.125f));
+      e.guides = {engine::Guide{}};
+      const model::Request r = engine::pack(e, eff, auto_audio);
+      const bool any_ref = std::any_of(r.layout.segments.begin(), r.layout.segments.end(),
+                                       [](const auto& seg) { return seg.kind == Kind::ref_img || seg.kind == Kind::ref_audio; });
+      check::require(!any_ref && r.cond_video.empty() && r.cond_audio.empty(),
+                     "a :prompt guide with empty Guide{} emits no ref_img or ref_audio rows");
+
+      engine::PackSettings plain_ps = auto_audio;
+      plain_ps.prompt_refs = {};
+      const engine::Geometry g_plain = engine::geometry(in, plain_ps);
+      const engine::WindowTokenEstimate with_ref = engine::estimate_window_tokens(g_plain, {}, 22);
+      const engine::WindowTokenEstimate without = engine::estimate_window_tokens(g, {}, 22);
+      check::require(with_ref.ref_video_tokens > without.ref_video_tokens && with_ref.media_tokens > without.media_tokens,
+                     "estimate_window_tokens drops the :prompt guide's reference tokens");
+    }
   });
 }

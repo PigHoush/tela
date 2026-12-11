@@ -93,7 +93,7 @@ tela render \
 
 ## Gotchas & hard limits
 
-- **No `:w<spec>` on `tela refmod --ref`.** Window scoping applies only to `tela render --ref`.
+- **No `:w<spec>` or `:prompt` on `tela refmod --ref`.** Window scoping and prompt-only guidance apply only to `tela render --ref` (`refmod` needs VAE latents).
 - **Write root is always `$TELA_MODELS/refmods/`.** Bare `-o name` writes to `$TELA_MODELS/refmods/<name>.safetensors` (never `$COMFYUI_MODELS`). Bare `--refmod name` searches `$TELA_MODELS/refmods/` first, then `$COMFYUI_MODELS/refmods/`.
 - **Required VAEs & low-memory footprint:** `tela refmod` loads only `minimax_h3_video_vae_int8_convrot.safetensors` (image/video refs) and/or `minimax_h3_audio_vae_fp32.safetensors` (audio refs) — no DiT or Qwen3-VL — so it fits in `< 4 GB` VRAM without needing `--vram-budget` and skips raw ref VAE encoding during low-memory `tela render` runs.
 - **Audio items inside `v5` bundles:** Auto-skipped when audio is disabled (`--frames 1`, `H3-Image`, or `--audio none`). For `viggle-remake` swaps (`audio=forced`), bake a visual-only `v4` RefMod rather than a `v5` audio+video bundle.

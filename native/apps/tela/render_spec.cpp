@@ -347,18 +347,25 @@ ParsedRef parse_ref_spec(const std::string& spec) {
   std::optional<SizeSpec> size;
   std::uint64_t window_mask = 0;
   std::optional<int> short_edge;
+  bool prompt_only = false;
   const std::size_t sep = spec.find_last_of("/\\");
   while (true) {
     const std::size_t colon = path_str.rfind(':');
     if (colon == std::string::npos || (sep != std::string::npos && colon <= sep)) break;
     const std::string_view suffix = std::string_view(path_str).substr(colon + 1);
+    const std::string suffix_low = ascii_lower(suffix);
+    if (suffix_low == "prompt") {
+      if (prompt_only) throw BadRequest("--ref specifies duplicate :prompt suffix in '" + spec + "'", "refs");
+      prompt_only = true;
+      path_str.erase(colon);
+      continue;
+    }
     if (const std::optional<SizeSpec> parsed_sz = parse_size(suffix)) {
       if (size || short_edge) throw BadRequest("--ref specifies duplicate size suffix in '" + spec + "'", "refs");
       size = *parsed_sz;
       path_str.erase(colon);
       continue;
     }
-    const std::string suffix_low = ascii_lower(suffix);
     if (suffix_low == "match" || suffix_low == "max") {
       if (size || short_edge) throw BadRequest("--ref specifies duplicate size suffix in '" + spec + "'", "refs");
       short_edge = suffix_low == "max" ? k_ref_max_short_edge : 0;
@@ -373,8 +380,20 @@ ParsedRef parse_ref_spec(const std::string& spec) {
     }
     break;
   }
+  const std::string_view base =
+      sep == std::string::npos ? std::string_view(path_str) : std::string_view(path_str).substr(sep + 1);
+  const std::size_t base_colon = base.rfind(':');
+  const std::size_t base_dot = base.rfind('.');
+  if (base_colon != std::string_view::npos &&
+      !(sep == std::string::npos && base_colon == 1 && parse::has_drive_prefix(path_str)) &&
+      (base_dot == std::string_view::npos || base_colon > base_dot)) {
+    throw BadRequest("--ref '" + spec + "': unknown modifier ':" + std::string(base.substr(base_colon + 1)) +
+                         "' (expected :<size>, :match, :max, :w<spec>, or :prompt)",
+                     "refs");
+  }
   const fs::path p = parse::path_from_utf8(path_str);
-  const std::string ext = ascii_lower(parse::utf8_from_path(p.extension()));
+  const std::string ext =
+      (base_dot != std::string_view::npos && base_dot > 0 && base != "..") ? ascii_lower(base.substr(base_dot)) : "";
   const std::optional<RefKind> kind = classify_media_ext(ext);
   if (!kind)
     throw BadRequest("unsupported --ref extension '" + ext + "' in '" + spec +
@@ -397,14 +416,24 @@ ParsedRef parse_ref_spec(const std::string& spec) {
     throw BadRequest("--ref '" + spec + "': the :match and :max size suffixes apply to image refs only", "refs");
   if (window_mask != 0 && *kind == RefKind::audio)
     throw BadRequest("--ref '" + spec + "': audio refs do not take a window scope", "refs");
-  return ParsedRef{*kind, p, mp, window_mask, short_edge.value_or(0)};
+  if (prompt_only && *kind == RefKind::audio)
+    throw BadRequest("--ref '" + spec + "': :prompt does not apply to standalone audio refs", "refs");
+  return ParsedRef{*kind, p, mp, window_mask, short_edge.value_or(0), prompt_only};
 }
 
 void RefBundle::add(const std::string& spec) {
   const ParsedRef r = parse_ref_spec(spec);
-  if (r.kind == RefKind::video) guides.push_back({r.path, r.mp, r.window_mask});
-  else if (r.kind == RefKind::image) sheets.push_back({r.path, r.mp, r.window_mask, r.short_edge});
+  if (r.kind == RefKind::video) guides.push_back({r.path, r.mp, r.window_mask, r.prompt_only});
+  else if (r.kind == RefKind::image) sheets.push_back({r.path, r.mp, r.window_mask, r.short_edge, r.prompt_only});
   else audios.push_back(r.path);
+}
+
+bool RefBundle::has_prompt_refs() const noexcept {
+  for (const SheetRef& s : sheets)
+    if (s.prompt_only) return true;
+  for (const GuideRef& g : guides)
+    if (g.prompt_only) return true;
+  return false;
 }
 
 void apply_size_spec(const std::string& value, int& width, int& height, std::vector<std::string>& options, const char* label) {
@@ -530,6 +559,20 @@ RefBundle parse_refs(const std::vector<std::string>& refs) {
   RefBundle out;
   for (const std::string& r : refs) out.add(r);
   return out;
+}
+
+std::string prompt_refs_value(const RefBundle& refs) {
+  std::string out;
+  auto push = [&](char tag, std::size_t idx) {
+    if (!out.empty()) out.push_back(',');
+    out.push_back(tag);
+    out += std::to_string(idx);
+  };
+  for (std::size_t i = 0; i < refs.sheets.size(); ++i)
+    if (refs.sheets[i].prompt_only) push('s', i);
+  for (std::size_t i = 0; i < refs.guides.size(); ++i)
+    if (refs.guides[i].prompt_only) push('g', i);
+  return out.empty() ? std::string("none") : out;
 }
 
 LoadedRefs load_refs(const RefBundle& refs, int max_clip_frames, double clip_target_fps) {
@@ -839,6 +882,7 @@ void preflight_validate_options(std::span<const std::string> opts, const engine:
     if (eff_spec) {
       engine::validate_control(parsed, *eff_spec, true);
       engine::validate_dials(parsed, *eff_spec);
+      engine::validate_prompt_refs(parsed, *eff_spec);
     }
     if (target && target->validate) { target->validate(parsed); return; }
     std::exception_ptr first_err;
