@@ -283,16 +283,16 @@ void dispatch_dit_blocks(Model& model, const Request& request, int step, int ste
   if (res.status == GraphReplay::fallback) {
     (void)cudaGetLastError();
     if (!cached) set_perf_fusions(saved_perf);
-    const bool warn = attention.cuda_graph == plan::CudaGraph::on;
-    perf::state().cuda_graph.record_off("capture_failed", warn);
-    if (warn && res.error) perf::state().note("cuda_graph", res.error);
+    perf::state().cuda_graph.record_off("capture_failed");
+    if (attention.cuda_graph == plan::CudaGraph::on && res.error) perf::state().note("cuda_graph", res.error);
     run_eager(ctx, true);
     return;
   }
 
   merge_perf_snapshot(entry->payload);
-  if (res.status == GraphReplay::captured) perf::state().cuda_graph.record_capture();
-  perf::state().cuda_graph.record_replay();
+  const int graph_nodes = entry->node_count;
+  if (res.status == GraphReplay::captured) perf::state().cuda_graph.record_capture(graph_nodes);
+  perf::state().cuda_graph.record_replay(graph_nodes);
 }
 
 }
