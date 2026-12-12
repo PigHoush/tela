@@ -32,12 +32,6 @@ using Args = std::vector<std::string>;
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("media: " + what); }
 
-#ifdef _WIN32
-constexpr char k_path_list_separator = ';';
-#else
-constexpr char k_path_list_separator = ':';
-#endif
-
 bool is_runnable_file(const fs::path& path) {
   if (path.empty()) return false;
   std::error_code ec;
@@ -45,9 +39,9 @@ bool is_runnable_file(const fs::path& path) {
   return os::is_executable(path);
 }
 
-// ffmpeg/ffprobe used to be spawned by bare name, which only works when the process PATH happens
-// to carry them; minimal service environments (ssh, cron, systemd) often do not. Resolve them
-// once, in a fixed order, so render/serve can refuse to burn GPU time when the muxer is missing.
+// Bare ffmpeg/ffprobe names only work when PATH happens to carry them; minimal POSIX service
+// environments (ssh, cron, systemd) often do not, so resolve once and let render/serve fail
+// before the GPU pass. Windows entries also carry a .exe suffix, so both spellings are probed.
 std::string resolve_media_tool(const std::string& name) {
   if (name.empty()) return {};
   const char* const env_name = name == "ffmpeg" ? "TELA_FFMPEG" : (name == "ffprobe" ? "TELA_FFPROBE" : nullptr);
@@ -60,10 +54,7 @@ std::string resolve_media_tool(const std::string& name) {
     }
   }
 
-  std::vector<std::string> names{name};
-#ifdef _WIN32
-  names.push_back(name + ".exe");
-#endif
+  std::vector<std::string> names{name, name + ".exe"};
   const auto search = [&names](const fs::path& dir) -> std::string {
     for (const std::string& candidate : names) {
       const fs::path path = dir / parse::path_from_utf8(candidate);
@@ -73,13 +64,13 @@ std::string resolve_media_tool(const std::string& name) {
   };
 
   const std::string path_list = os::env_var("PATH");
+  const char separator = path_list.find(';') == std::string::npos ? ':' : ';';
   std::size_t start = 0;
   while (!path_list.empty() && start <= path_list.size()) {
-    const std::size_t cut = path_list.find(k_path_list_separator, start);
+    const std::size_t cut = path_list.find(separator, start);
     const std::size_t end = cut == std::string::npos ? path_list.size() : cut;
     if (end > start) {
-      const std::string entry = path_list.substr(start, end - start);
-      const std::string hit = search(parse::path_from_utf8(entry));
+      const std::string hit = search(parse::path_from_utf8(path_list.substr(start, end - start)));
       if (!hit.empty()) return hit;
     }
     if (cut == std::string::npos) break;
@@ -87,9 +78,7 @@ std::string resolve_media_tool(const std::string& name) {
   }
 
   if (const std::string beside = search(os::executable_dir()); !beside.empty()) return beside;
-#ifndef _WIN32
   if (const std::string local_bin = search(os::home_dir() / ".local" / "bin"); !local_bin.empty()) return local_bin;
-#endif
   return {};
 }
 
@@ -853,10 +842,7 @@ bool media_tool_available(const std::string& name) { return !media_tool_path(nam
 void require_media_tool(const std::string& name, const std::string& purpose) {
   if (media_tool_available(name)) return;
   const char* const env_name = name == "ffmpeg" ? "TELA_FFMPEG" : (name == "ffprobe" ? "TELA_FFPROBE" : nullptr);
-  std::string hint = "install it and put it on PATH or next to the tela binary";
-#ifndef _WIN32
-  hint += ", or into ~/.local/bin";
-#endif
+  std::string hint = "install it and put it on PATH, next to the tela binary, or into ~/.local/bin on Linux";
   if (env_name != nullptr) hint += std::string(", or point ") + env_name + " at it";
   fail(name + " was not found (needed for " + purpose + "): " + hint);
 }
