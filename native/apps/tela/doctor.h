@@ -4,6 +4,7 @@
 #include "core/parse.h"
 #include "engine/banner.h"
 #include "engine/options.h"
+#include "engine/media.h"
 #include "engine/pipeline.h"
 #include "gpu/profile.h"
 #include "tela/engine.h"
@@ -71,6 +72,11 @@ struct DoctorReport {
     return cuda_ok && ffmpeg_ok && ffprobe_ok && (!models_dir.empty() || !roots.empty()) && !checkpoints.empty();
   }
 };
+
+inline std::string tool_version_command(const std::string& resolved, const char* fallback) {
+  const std::string bin = resolved.empty() ? std::string(fallback) : resolved;
+  return "\"" + bin + "\" -version 2>&1";
+}
 
 inline std::string probe_command_line(const char* cmd) {
   std::FILE* fp = os::popen_cmd(cmd, "r");
@@ -217,9 +223,11 @@ inline DoctorReport collect_doctor_report(int device = 0, const std::filesystem:
   for (const char* env_name : {"TELA_VRAM_BUDGET", "TELA_RAM_BUDGET", "TELA_SPILL_DIR", "TELA_PRELOAD_CODECS"}) {
     if (const std::string val = os::env_var(env_name); !val.empty()) r.env_overrides.emplace(env_name, val);
   }
-  r.ffmpeg_version = probe_command_line("ffmpeg -version 2>&1");
+  const std::string ffmpeg_cmd = tool_version_command(engine::media_tool_path("ffmpeg"), "ffmpeg");
+  const std::string ffprobe_cmd = tool_version_command(engine::media_tool_path("ffprobe"), "ffprobe");
+  r.ffmpeg_version = probe_command_line(ffmpeg_cmd.c_str());
   r.ffmpeg_ok = !r.ffmpeg_version.empty();
-  r.ffprobe_ok = !probe_command_line("ffprobe -version 2>&1").empty();
+  r.ffprobe_ok = !probe_command_line(ffprobe_cmd.c_str()).empty();
   const fs::path exe_dir = os::executable_dir();
   r.preset_path = engine::find_default_preset(exe_dir);
   r.presets = engine::list_presets(exe_dir);
