@@ -77,11 +77,9 @@ void concat_clips(std::span<const std::filesystem::path> inputs, const std::file
                   const VideoEncodeOptions& encode = {});
 bool convert_openai_rgba_mask(const std::filesystem::path& src, const std::filesystem::path& dst);
 
-// External muxer/prober lookup: TELA_FFMPEG (or TELA_FFPROBE), then PATH, then the
-// directory holding the tela binary, then ~/.local/bin on POSIX. Empty means "not found".
+// Lookup order: TELA_* override, PATH, binary dir, POSIX ~/.local/bin.
 std::string media_tool_path(const std::string& name);
 bool media_tool_available(const std::string& name);
-// Throws media: <tool> was not found ... with the search order spelled out.
 void require_media_tool(const std::string& name, const std::string& purpose);
 
 }
