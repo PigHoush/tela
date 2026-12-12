@@ -32,6 +32,72 @@ using Args = std::vector<std::string>;
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("media: " + what); }
 
+#ifdef _WIN32
+constexpr char k_path_list_separator = ';';
+#else
+constexpr char k_path_list_separator = ':';
+#endif
+
+bool is_runnable_file(const fs::path& path) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec)) return false;
+  return os::is_executable(path);
+}
+
+// ffmpeg/ffprobe used to be spawned by bare name, which only works when the process PATH happens
+// to carry them; minimal service environments (ssh, cron, systemd) often do not. Resolve them
+// once, in a fixed order, so render/serve can refuse to burn GPU time when the muxer is missing.
+std::string resolve_media_tool(const std::string& name) {
+  if (name.empty()) return {};
+  const char* const env_name = name == "ffmpeg" ? "TELA_FFMPEG" : (name == "ffprobe" ? "TELA_FFPROBE" : nullptr);
+  if (env_name != nullptr) {
+    const std::string from_env = os::env_var(env_name);
+    if (!from_env.empty()) {
+      if (!is_runnable_file(parse::path_from_utf8(from_env)))
+        fail(std::string(env_name) + " points at '" + from_env + "', which is not an executable file");
+      return from_env;
+    }
+  }
+
+  std::vector<std::string> names{name};
+#ifdef _WIN32
+  names.push_back(name + ".exe");
+#endif
+  const auto search = [&names](const fs::path& dir) -> std::string {
+    for (const std::string& candidate : names) {
+      const fs::path path = dir / parse::path_from_utf8(candidate);
+      if (is_runnable_file(path)) return parse::utf8_from_path(path);
+    }
+    return {};
+  };
+
+  const std::string path_list = os::env_var("PATH");
+  std::size_t start = 0;
+  while (!path_list.empty() && start <= path_list.size()) {
+    const std::size_t cut = path_list.find(k_path_list_separator, start);
+    const std::size_t end = cut == std::string::npos ? path_list.size() : cut;
+    if (end > start) {
+      const std::string entry = path_list.substr(start, end - start);
+      const std::string hit = search(parse::path_from_utf8(entry));
+      if (!hit.empty()) return hit;
+    }
+    if (cut == std::string::npos) break;
+    start = cut + 1;
+  }
+
+  if (const std::string beside = search(os::executable_dir()); !beside.empty()) return beside;
+#ifndef _WIN32
+  if (const std::string local_bin = search(os::home_dir() / ".local" / "bin"); !local_bin.empty()) return local_bin;
+#endif
+  return {};
+}
+
+std::string tool_bin(const char* name) {
+  const std::string resolved = resolve_media_tool(name);
+  return resolved.empty() ? std::string(name) : resolved;
+}
+
 std::vector<std::uint8_t> capture(const Args& args) {
   os::Process process(args, false, true);
   std::vector<std::uint8_t> out = process.read_all();
@@ -41,7 +107,7 @@ std::vector<std::uint8_t> capture(const Args& args) {
 }
 
 Args ffmpeg(const fs::path& input, const Args& output_options) {
-  Args args = {"ffmpeg", "-v", "error", "-nostdin", "-i", input.string()};
+  Args args = {tool_bin("ffmpeg"), "-v", "error", "-nostdin", "-i", input.string()};
   args.insert(args.end(), output_options.begin(), output_options.end());
   args.push_back("-");
   return args;
@@ -49,14 +115,14 @@ Args ffmpeg(const fs::path& input, const Args& output_options) {
 
 std::pair<int, int> probe_size(const fs::path& file) {
   if (!fs::exists(file)) fail("no such file " + file.string());
-  const auto text = capture({"ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file.string()});
+  const auto text = capture({tool_bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file.string()});
   int w = 0, h = 0;
   if (std::sscanf(std::string(text.begin(), text.end()).c_str(), "%d,%d", &w, &h) != 2 || w <= 0 || h <= 0) fail(file.string() + " has no video or picture stream");
   return {w, h};
 }
 
 std::string probe(const fs::path& file, const char* stream, const char* entry) {
-  const auto text = capture({"ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", std::string("stream=") + entry, "-of", "csv=p=0", file.string()});
+  const auto text = capture({tool_bin("ffprobe"), "-v", "error", "-select_streams", stream, "-show_entries", std::string("stream=") + entry, "-of", "csv=p=0", file.string()});
   return std::string(text.begin(), text.end());
 }
 
@@ -114,7 +180,7 @@ struct ClipProbe {
 
 ClipProbe probe_clip(const fs::path& file) {
   if (!fs::exists(file)) fail("no such file " + file.string());
-  const auto raw = capture({"ffprobe", "-v", "error", "-show_entries",
+  const auto raw = capture({tool_bin("ffprobe"), "-v", "error", "-show_entries",
                             "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate", "-of",
                             "default=noprint_wrappers=1", file.string()});
   ClipProbe p;
@@ -621,7 +687,7 @@ void write_clip(const tela_outputs& out, const fs::path& mp4, const VideoEncodeO
   fs::path sound = mp4;
   sound.concat(".f32");
   const bool is_sound = out.audio_samples > 0;
-  Args args = {"ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", std::to_string(out.width) + "x" + std::to_string(out.height), "-r", fps_str, "-i", "-"};
+  Args args = {tool_bin("ffmpeg"), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", std::to_string(out.width) + "x" + std::to_string(out.height), "-r", fps_str, "-i", "-"};
   if (is_sound) {
     const std::size_t audio_bytes = std::size_t(out.audio_samples) * 2 * sizeof(float);
     std::FILE* file = os::open_file_write(sound);
@@ -653,7 +719,7 @@ void write_image(const tela_outputs& out, const fs::path& image) {
     write_png_fast(out.frames, out.width, out.height, image);
     return;
   }
-  Args args = {"ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+  Args args = {tool_bin("ffmpeg"), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", std::to_string(out.width) + "x" + std::to_string(out.height),
                "-i", "-", "-frames:v", "1"};
   if (ext == ".jpg" || ext == ".jpeg") {
@@ -690,7 +756,7 @@ void concat_clips(std::span<const fs::path> inputs, const fs::path& mp4, const V
     fs::remove(list_file, ec);
     fail("cannot write " + list_file.string());
   }
-  const Args copy_args = {"ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_file.string(),
+  const Args copy_args = {tool_bin("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_file.string(),
                           "-c", "copy", "-movflags", "+faststart", mp4.string()};
   int rc = 1;
   try {
@@ -780,4 +846,18 @@ ControlFrames load_control_frames(const std::filesystem::path& path, int target_
   return fit_control_frames(clip.frames.data(), clip.count, clip.width, clip.height, target_frames, target_w, target_h);
 }
 
+std::string media_tool_path(const std::string& name) { return resolve_media_tool(name); }
+
+bool media_tool_available(const std::string& name) { return !media_tool_path(name).empty(); }
+
+void require_media_tool(const std::string& name, const std::string& purpose) {
+  if (media_tool_available(name)) return;
+  const char* const env_name = name == "ffmpeg" ? "TELA_FFMPEG" : (name == "ffprobe" ? "TELA_FFPROBE" : nullptr);
+  std::string hint = "install it and put it on PATH or next to the tela binary";
+#ifndef _WIN32
+  hint += ", or into ~/.local/bin";
+#endif
+  if (env_name != nullptr) hint += std::string(", or point ") + env_name + " at it";
+  fail(name + " was not found (needed for " + purpose + "): " + hint);
+}
 }
