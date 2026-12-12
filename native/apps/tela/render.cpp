@@ -62,6 +62,14 @@ bool is_latent_output_ext(const fs::path& path) {
   return !path.empty() && ascii_lower(path.extension().string()) == ".safetensors";
 }
 
+// Muxing a clip (or a jpg/webp still) shells out to ffmpeg, while .safetensors latents and .png
+// stills are written in-process, so those workflows must keep working without it.
+bool output_needs_ffmpeg(const fs::path& path) {
+  if (path.empty()) return true;
+  const std::string ext = ascii_lower(path.extension().string());
+  return ext != ".safetensors" && ext != ".png";
+}
+
 bool is_inactive_latent_only_val(std::string_view v) {
   const std::string low = ascii_lower(parse::trim(v));
   return low.empty() || low == "0" || low == "off" || low == "none" || low == "false";
@@ -609,6 +617,8 @@ void run_clips(const RenderCli& cli) {
   const std::size_t run_count = is_batch ? cli.batch_guides.size() : 1;
   const bool is_image_out = !cli.output.empty() && is_image_output_ext(cli.output);
   const bool is_latent_out = is_latent_output_ext(cli.output);
+  if (output_needs_ffmpeg(cli.output))
+    engine::require_media_tool("ffmpeg", cli.output.empty() ? "the default output" : "-o " + cli.output.string());
   if (const std::string lkey = active_latent_only_key(cli.spec.options); !lkey.empty() && !is_latent_out)
     throw std::runtime_error("--" + lkey + " outputs latents and requires -o <path.safetensors>");
   if (is_decode_disabled(cli.spec.options) && !is_latent_out)
@@ -754,6 +764,7 @@ void run_shots(const RenderCli& cli) {
   if (cli.has_prompt) throw std::runtime_error("--shots cannot be combined with --prompt");
   if (is_latent_output_ext(cli.output))
     throw std::runtime_error("--shots cannot be combined with .safetensors latent output");
+  engine::require_media_tool("ffmpeg", "--shots");
   if (const std::string lkey = active_latent_only_key(cli.spec.options); !lkey.empty())
     throw std::runtime_error("--shots cannot be combined with --" + lkey);
   if (is_decode_disabled(cli.spec.options))
