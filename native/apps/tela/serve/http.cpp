@@ -1,6 +1,7 @@
 #include "serve/internal.h"
 
 #include "engine/options.h"
+#include "engine/media.h"
 #include "engine/pipeline.h"
 #include "serve/auth.h"
 
@@ -111,6 +112,9 @@ void relay_progress(void* raw, const tela_progress_event* ev) {
 
 RenderResult execute_render(ServerState& st, const RenderSpec& job, const ProgressFn& on_progress) {
   const auto t0 = Clock::now();
+  const std::string out_ext = ascii_lower(fs::path(job.out).extension().string());
+  if (out_ext != ".safetensors" && out_ext != ".png")
+    engine::require_media_tool("ffmpeg", "the served output " + job.out);
   const RefBundle refs = parse_refs(job.refs);
   check_audio_ref_mode(refs.audios.size(), job.options);
 
