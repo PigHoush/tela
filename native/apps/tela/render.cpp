@@ -62,8 +62,7 @@ bool is_latent_output_ext(const fs::path& path) {
   return !path.empty() && ascii_lower(path.extension().string()) == ".safetensors";
 }
 
-// Muxing a clip (or a jpg/webp still) shells out to ffmpeg, while .safetensors latents and .png
-// stills are written in-process, so those workflows must keep working without it.
+// Muxing shells out to ffmpeg; .safetensors and .png are written in-process on POSIX and Windows.
 bool output_needs_ffmpeg(const fs::path& path) {
   if (path.empty()) return true;
   const std::string ext = ascii_lower(path.extension().string());
