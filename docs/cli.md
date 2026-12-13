@@ -807,6 +807,9 @@ Multistep solvers (`history >= 1`) require `--window-blend pin` when windowing; 
 |---|---|---|
 | `GET /health` | sync | Server status (`status: "ok"`, `version`, GPU, VRAM, render & video queue counts) |
 | `POST /free` | sync | Unload/park VRAM on demand while keeping the process alive |
+| `GET /livez` | sync | Liveness probe; always `200` with `{"status":"ok","alive":true}` |
+| `GET /readyz` | sync | Readiness probe; `200` once models are loaded and not draining, otherwise `503` with `status` `loading`/`draining` and `Retry-After: 2` |
+| `GET /metrics` | sync | Prometheus text metrics: `tela_ready`, `tela_jobs_queued`, `tela_jobs_active`, `tela_requests_total`, `tela_renders_total`, `tela_vram_free_bytes` |
 | `GET /v1/models` | sync | List installed H3/Viggle `.safetensors` checkpoints in `$TELA_MODELS/diffusion_models/` |
 | `GET /v1/models/{id}` | sync | Inspect a single installed checkpoint card |
 | `POST /v1/images/generations` | sync | OpenAI image generation (`prompt`, `size`, `model`, `response_format` `b64_json`/`url`, `seed`, `steps`, `cfg`, `quant`) |
