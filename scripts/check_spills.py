@@ -124,7 +124,7 @@ def demangle_batch(symbols: list[str]) -> dict[str, str]:
     # `c++filt` ships with binutils; Windows toolchains usually only have `llvm-cxxfilt`.
     cppfilt = next((p for name in ("c++filt", "llvm-cxxfilt") if (p := shutil.which(name))), None)
     if cppfilt is None:
-        print("check_spills: no c++filt/llvm-cxxfilt on PATH; cold-spill allowlist matching falls back to mangled names",
+        print("check_spills: no c++filt/llvm-cxxfilt on PATH; cold-spill allowlist is matched against mangled identifiers",
               file=sys.stderr)
         return {s: s for s in unique}
     p = subprocess.run([cppfilt], input="\n".join(unique) + "\n", capture_output=True, text=True)
@@ -141,6 +141,21 @@ def shorten_symbol(name: str) -> str:
             clean = clean[:i]
             break
     return re.sub(r"^void\s+", "", clean.strip())
+
+
+def is_cold_allowlisted(low: str) -> bool:
+    """Match a COLD_ALLOWLIST token against demangled or, without a demangler, mangled identifiers.
+
+    Windows toolchains ship neither `c++filt` nor `llvm-cxxfilt`, so `demangle_batch` returns the
+    mangled name and `embed::rope_kernel` becomes `_ZN4tela5embed...11rope_kernelE...`; requiring
+    every `::` part to be present keeps that row on the cold allowlist instead of a false hot spill.
+    """
+    for tok in COLD_ALLOWLIST:
+        if tok in low:
+            return True
+        if "::" in tok and all(part in low for part in tok.split("::")):
+            return True
+    return False
 
 
 def has_spill(r: dict) -> bool:
@@ -183,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         low = f"{short} {rel}".lower()
         if filt and filt not in low:
             continue
-        allow = any(tok in low for tok in COLD_ALLOWLIST)
+        allow = is_cold_allowlisted(low)
         records.append({
             "file": rel, "arch": arch, "mangled": mangled, "name": short,
             "regs": regs, "smem": smem, "stack": stack, "local": local, "stl": stl, "ldl": ldl,
