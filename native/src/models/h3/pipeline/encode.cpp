@@ -377,6 +377,12 @@ void pack_request_from_encoded(const model::Options& opts, model::Model& model, 
                                   s.geometry.total_ref_audio_t()));
   }
   if (!s.wplan.is_windowed()) {
+    if (opts.window_frames > 0) {
+      std::fprintf(stderr,
+                   "tela: --window-frames %d collapses to a single pass for this %d-frame clip (window covers the "
+                   "full clip); rendering single-pass.\n",
+                   opts.window_frames, s.geometry.frames);
+    }
     model::Options pack_opts = opts;
     pack_opts.pack = s.eff_pack;
     s.request = is_pcrg ? pack_pcrg(*src_encoded, s.eff, s.geometry, pack_opts)
