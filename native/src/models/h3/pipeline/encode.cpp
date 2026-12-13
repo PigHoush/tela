@@ -556,6 +556,12 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
   if (!opts.controlnet.path.empty() && s.wplan.is_windowed())
     throw std::runtime_error("controlnet: this render needs context windowing, which --controlnet does not support yet; "
                              "lower --frames or --size, or raise --vram-budget");
+  if (s.wplan.is_windowed() && opts.latent_upscaler.active() &&
+      opts.latent_upscaler.mode == model::LatentUpscaleMode::split)
+    throw engine::ValidationError(
+        "latent-upscaler: split mode (:<S1>+<S2>) holds stage 1 at step S1 via --stop-after-step and cannot run with "
+        "context windowing; use --window-frames 0, or :denoise=<d> / upscale-only with windows",
+        "latent-upscaler");
   engine::check_render_compat(
       s.geometry, s.wplan,
       {.has_dwd_adapter = !opts.dwd_adapter.empty() && !s.two_stage.active,
