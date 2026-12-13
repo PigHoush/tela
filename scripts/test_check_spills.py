@@ -32,6 +32,13 @@ SASS_SPILL = ("arch = sm_89", "Function : _Z6kernelPf",
               "        /*0000*/       MOV R1, c[0x0][0x28] ;",
               "        /*fff0*/       STL [R1+0x8], R44 ;",
               "        /*ffe0*/       LDL R16, [R1+0x8] ;")
+# `--dump-elf` excerpt: one `.nv.info.<mangled>` section per kernel, then numbered attributes.
+ELF_AT_CAP = (".nv.info._Z6kernelPf", "    Attribute: EIATTR_MAXREG_COUNT", "    Format: EIFMT_HVAL",
+              "    Value: 0x28", ".nv.info._Z6kernelPf", "    Attribute: EIATTR_MAX_THREADS",
+              "    Format: EIFMT_SVAL", "    Value: 0x100 0x1 0x1")
+# No `__launch_bounds__` budget: ptxas reports the architectural maximum (255) for anything uncapped.
+ELF_HEAD_ROOM = (".nv.info._Z6kernelPf", "    Attribute: EIATTR_MAXREG_COUNT", "    Format: EIFMT_HVAL",
+                 "    Value: 0xff")
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,7 @@ class Case:
     flags: tuple[str, ...]
     rc: int
     expect: tuple[str, ...]
+    absent: tuple[str, ...] = ()
 
 
 CASES = (
@@ -64,15 +72,27 @@ CASES = (
          ("could not be inspected", "--dump-sass failed (rc=1)", "cuobjdump: error: sass dump failed")),
     Case("sassdump-clean-strict-hot", "sassfail_clean", ("--strict-hot",), 1,
          ("could not be inspected", "--dump-sass failed (rc=1)", "cuobjdump: error: sass dump failed")),
-    Case("empty-strict-all", "empty", ("--strict-all",), 0, ("All inspected kernels compiled",)),
+    Case("empty-strict-all", "empty", ("--strict-all",), 0, ("All inspected kernels",)),
+    # 40 registers used of a 40-register `__launch_bounds__` budget: the spill can only be cleared
+    # by fewer live values, so the row must say so instead of implying ptxas had head-room.
+    Case("ceiling-strict-hot", "ceiling", ("--strict-hot",), 1,
+         ("FAIL(hot)", "40/40", "256", "at their register budget")),
+    # Same spill with no explicit budget (0xff): reported, but not blamed on a register ceiling.
+    Case("headroom-strict-hot", "headroom", ("--strict-hot",), 1,
+         ("FAIL(hot)", "40/255"), ("register budget",)),
+    # An unreadable `--dump-elf` is an annotation gap, not a gate failure.
+    Case("elfdump-fail-strict-hot", "elffail", ("--strict-hot",), 1,
+         ("FAIL(hot)", "| 40 |"), ("register budget",)),
 )
 
 
 def write_stub(work: Path, name: str, res: tuple[str, ...], sass: tuple[str, ...],
-               res_rc: int = 0, sass_rc: int = 0, stderr_line: str = "") -> str:
+               res_rc: int = 0, sass_rc: int = 0, stderr_line: str = "",
+               elf: tuple[str, ...] = (), elf_rc: int = 0) -> str:
     """Build a fake `cuobjdump` that ignores its input and prints fixed dumps with the given exits.
 
-    `stderr_line` is echoed to stderr on the failing dump so `_first_stderr_line()` is exercised.
+    `stderr_line` is echoed to stderr on the failing dump so `_first_stderr_line()` is exercised;
+    `elf` feeds the `--dump-elf` branch that carries the per-kernel register budget.
     """
     if os.name == "nt":
         path = work / f"{name}.cmd"
@@ -86,6 +106,9 @@ def write_stub(work: Path, name: str, res: tuple[str, ...], sass: tuple[str, ...
         if stderr_line and sass_rc != 0:
             body += [f"  echo {stderr_line} 1>&2"]
         body += [f"  exit /b {sass_rc}", ")"]
+        body += ['if "%1"=="--dump-elf" (']
+        body += [f"  echo {line}" for line in elf]
+        body += [f"  exit /b {elf_rc}", ")"]
         body += ["exit /b 1"]
         path.write_text("\r\n".join(body) + "\r\n", encoding="ascii", newline="")
         return str(path)
@@ -101,7 +124,10 @@ def write_stub(work: Path, name: str, res: tuple[str, ...], sass: tuple[str, ...
         script.append("  printf -- '%s\\n' " + " ".join(shlex.quote(x) for x in sass))
     if stderr_line and sass_rc != 0:
         script.append("  printf -- '%s\\n' " + shlex.quote(stderr_line) + " >&2")
-    script += [f"  exit {sass_rc}", "  ;;", "esac", "exit 1"]
+    script += [f"  exit {sass_rc}", "  ;;", "--dump-elf)"]
+    if elf:
+        script.append("  printf -- '%s\\n' " + " ".join(shlex.quote(x) for x in elf))
+    script += [f"  exit {elf_rc}", "  ;;", "esac", "exit 1"]
     path.write_text("\n".join(script) + "\n", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
@@ -136,16 +162,23 @@ def main() -> int:
                                          stderr_line="cuobjdump: error: sass dump failed"),
             # rc=0 with no parsed entries: a host-only / stripped object
             "empty": write_stub(work, "empty", (), (), 0, 0),
+            # spilling kernel compiled under a 40-register launch-bounds budget
+            "ceiling": write_stub(work, "ceiling", RES_SPILL, SASS_SPILL, elf=ELF_AT_CAP),
+            # same spill, but ptxas was never held to a budget (0xff = architectural maximum)
+            "headroom": write_stub(work, "headroom", RES_SPILL, SASS_SPILL, elf=ELF_HEAD_ROOM),
+            # `--dump-elf` unsupported / failing: the gate still judges, it just cannot say "at cap"
+            "elffail": write_stub(work, "elffail", RES_SPILL, SASS_SPILL, elf_rc=1),
         }
         for case in CASES:
             checks += 1
             rc, out = run_gate(stubs[case.dumper], case.flags, work)
             missing = [e for e in case.expect if e not in out]
-            ok = rc == case.rc and not missing
+            leaked = [e for e in case.absent if e in out]
+            ok = rc == case.rc and not missing and not leaked
             print(f"{'PASS' if ok else 'FAIL'} {case.cid}: rc={rc} expected={case.rc}")
             if not ok:
                 failures += 1
-                print(f"  missing={missing}")
+                print(f"  missing={missing} leaked={leaked}")
                 print("\n".join("  | " + line for line in out.strip().splitlines()))
 
         def run_json(cid: str, dumper: str, path: Path, predicate) -> None:
@@ -175,6 +208,15 @@ def main() -> int:
                                 and "dump-sass" in ((r.get("uninspected") or [{}])[0].get("error") or "")
                                 and all((x.get("stack") or 0) == 0 for x in (r.get("spills") or [])),
                                 "expected rc=1, one uninspected entry mentioning dump-sass, no spill rows"))
+        run_json("json-report-register-ceiling", "ceiling", work / "report_ceiling.json",
+                 lambda rc, r: (rc == 1 and r.get("register_ceiling_count") == 1
+                                and any(x.get("at_cap") and x.get("max_regs") == 40 and x.get("threads") == 256
+                                        for x in (r.get("spills") or [])),
+                                "expected one row at its 40-register ceiling with 256 threads/block"))
+        run_json("json-report-register-headroom", "headroom", work / "report_headroom.json",
+                 lambda rc, r: (rc == 1 and r.get("register_ceiling_count") == 0
+                                and all(not x.get("at_cap") for x in (r.get("spills") or [])),
+                                "expected an uncapped (0xff) budget to clear at_cap"))
 
         # Directory discovery must accept both POSIX (*.cu.o) and MSVC/Ninja (*.cu.obj) naming.
         checks += 1
@@ -218,6 +260,29 @@ def main() -> int:
               and gate.has_spill({"stack": 0, "local": 16, "stl": 0, "ldl": 0})
               and gate.has_spill({"stack": 8, "local": 0, "stl": 0, "ldl": 0, "sass_unknown": True}))
         print(f"{'PASS' if ok else 'FAIL'} spill-vs-frame-semantics")
+        if not ok:
+            failures += 1
+
+        # `--dump-elf` caps: the budget and the launch-block shape come from different attributes,
+        # a fatbin re-declares the same section once per cubin (so the arch has to key the lookup),
+        # and a spilling row within one register of its budget is a ceiling case (ptxas keeps 1 spare).
+        checks += 1
+        caps = gate.parse_elf_caps("\n".join(ELF_AT_CAP))
+        two_archs = gate.parse_elf_caps("\n".join((
+            ".nv.info._Za", "Attribute: EIATTR_MAXREG_COUNT", "Format: EIFMT_HVAL", "Value: 0x20",
+            "Fatbin elf code:", "arch = sm_120",
+            ".nv.info._Za", "Attribute: EIATTR_MAXREG_COUNT", "Format: EIFMT_HVAL", "Value: 0x40")))
+        ok = (caps == {(None, "_Z6kernelPf"): (40, 256)}
+              and gate.parse_elf_caps("\n".join(ELF_HEAD_ROOM)) == {(None, "_Z6kernelPf"): (255, None)}
+              and two_archs == {(None, "_Za"): (32, None), ("sm_120", "_Za"): (64, None)}
+              and gate.lookup_caps(two_archs, "sm_120", "_Za") == (64, None)
+              and gate.lookup_caps(two_archs, "sm_89", "_Za") == (32, None)
+              and gate.lookup_caps({}, "sm_89", "_Za") == (None, None)
+              and gate.at_register_ceiling({"regs": 40, "max_regs": 40})
+              and gate.at_register_ceiling({"regs": 55, "max_regs": 56})
+              and not gate.at_register_ceiling({"regs": 40, "max_regs": 255})
+              and not gate.at_register_ceiling({"regs": 40, "max_regs": None}))
+        print(f"{'PASS' if ok else 'FAIL'} elf-register-budget-parsing caps={caps}")
         if not ok:
             failures += 1
 

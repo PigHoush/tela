@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Law 4 Zero-Spill Gate (cuobjdump --dump-resource-usage + --dump-sass).
+"""Law 4 Zero-Spill Gate (cuobjdump --dump-resource-usage + --dump-sass + --dump-elf).
 
 A spill means a value moved through local memory, so the gate keys on `STL`/`LDL` (plus static
 `LOCAL` bytes). A non-zero `STACK` that no SASS instruction ever touches is a ptxas reservation —
 it is reported in its own section instead of being counted as a spill.
+
+Each hot row is annotated with the register budget ptxas was held to (`EIATTR_MAXREG_COUNT` from
+`--dump-elf`), so a reviewer can tell "ptxas left registers unused" from "this kernel is already at
+its `__launch_bounds__` ceiling, so only fewer live values can clear it".
 """
 
 from __future__ import annotations
@@ -16,6 +20,13 @@ RES_FUNC_RE = re.compile(r"^\s*Function\s+([^\s:]+)\s*:\s*$")
 RES_LINE_RE = re.compile(r"REG:(\d+).*?STACK:(\d+).*?SHARED:(\d+).*?LOCAL:(\d+)")
 SASS_FUNC_RE = re.compile(r"^\s*Function\s*:\s*(\S+)\s*$")
 SASS_OP_RE = re.compile(r"/\*[0-9a-fA-F]+\*/\s+(?:@!?U?P\d+\s+)?([A-Z][A-Z0-9_.]+)")
+ELF_SECTION_RE = re.compile(r"^\.nv\.info\.(\S+)$")
+ELF_ATTR_RE = re.compile(r"^Attribute:\s+(EIATTR_[A-Z0-9_]+)$")
+ELF_VALUE_RE = re.compile(r"^Value:\s+(.*)$")
+# `EIATTR_MAXREG_COUNT` is the budget ptxas was held to (255 when the kernel has none) and
+# `EIATTR_MAX_THREADS` the launch-block shape it was compiled for.
+ELF_REG_BUDGET = "EIATTR_MAXREG_COUNT"
+ELF_BLOCK_SHAPE = "EIATTR_MAX_THREADS"
 
 COLD_ALLOWLIST = (
     "calibrate_", "hessian_", "gptq", "quantize_weight", "dequantize_weight",
@@ -96,9 +107,70 @@ def _first_stderr_line(p: subprocess.CompletedProcess[str]) -> str:
     return next((line.strip() for line in (p.stderr or "").splitlines() if line.strip()), "")
 
 
+def rel_name(path: Path, base_dir: Path | None) -> str:
+    return str(path.relative_to(base_dir)) if base_dir and path.is_relative_to(base_dir) else path.name
+
+
+def parse_elf_caps(text: str) -> dict[tuple[str | None, str], tuple[int | None, int | None]]:
+    """Per-kernel `(register budget, launch-block threads)` from `cuobjdump --dump-elf`.
+
+    The dump lists one `.nv.info.<mangled>` section per kernel followed by numbered attributes; a
+    fatbin object repeats that block once per embedded cubin, each introduced by its own
+    `arch = sm_XX` line, so the returned keys are `(arch, mangled)` — a kernel can be held to a
+    different budget on sm_89 than on sm_120.
+
+    `EIATTR_MAXREG_COUNT` is what `__launch_bounds__` (or `-maxrregcount`) held ptxas to, and 255
+    means "no explicit budget". Together with the allocated `REG:` count it separates a spill caused
+    by pressure (`regs == budget`) from one ptxas could have avoided.
+    """
+    caps: dict[tuple[str | None, str], dict[str, int]] = {}
+    arch: str | None = None
+    sym: str | None = None
+    attr: str | None = None
+    for line in text.splitlines():
+        s = line.strip()
+        if m := ARCH_RE.match(s):
+            arch, sym, attr = m.group(1), None, None
+        elif m := ELF_SECTION_RE.match(s):
+            sym, attr = m.group(1), None
+        elif m := ELF_ATTR_RE.match(s):
+            attr = m.group(1)
+        elif attr is not None and sym is not None and (m := ELF_VALUE_RE.match(s)):
+            if attr in (ELF_REG_BUDGET, ELF_BLOCK_SHAPE):
+                value = m.group(1).split()
+                if value:
+                    key = "regs" if attr == ELF_REG_BUDGET else "threads"
+                    caps.setdefault((arch, sym), {})[key] = int(value[0], 16)
+            attr = None
+    return {k: (v.get("regs"), v.get("threads")) for k, v in caps.items()}
+
+
+def lookup_caps(caps: dict[tuple[str | None, str], tuple[int | None, int | None]],
+                arch: str, mangled: str) -> tuple[int | None, int | None]:
+    """Caps for one row, falling back to the arch-less key of a dump that never named its cubin."""
+    return caps.get((arch, mangled)) or caps.get((None, mangled)) or (None, None)
+
+
+def elf_caps_of(cuobjdump: str, path: Path) -> dict[tuple[str | None, str], tuple[int | None, int | None]]:
+    """Best-effort `--dump-elf` caps; an unreadable dump leaves the annotation off, never fails the gate."""
+    p = subprocess.run([cuobjdump, "--dump-elf", str(path)], capture_output=True, text=True)
+    return parse_elf_caps(p.stdout) if p.returncode == 0 and p.stdout else {}
+
+
+def at_register_ceiling(r: dict) -> bool:
+    """True when a spilling kernel already spends its ptxas register budget (one slot of slack).
+
+    ptxas keeps one register of slack in practice (`55` used of a `56` budget on
+    `nvfp4::quantize_norm_fast_120a_kernel`), so a row within one register of its budget is a
+    ceiling case, not a compiler that forgot to allocate.
+    """
+    budget = r.get("max_regs")
+    return budget is not None and r["regs"] >= budget - 1
+
+
 def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[list[tuple], str, str]:
     """Return (rows, rel, error). A non-empty error means cuobjdump produced no usable dump."""
-    rel = str(path.relative_to(base_dir)) if base_dir and path.is_relative_to(base_dir) else path.name
+    rel = rel_name(path, base_dir)
     res_p = subprocess.run([cuobjdump, "--dump-resource-usage", str(path)], capture_output=True, text=True)
     # Fail on any non-zero exit, even when partial stdout was emitted: real cuobjdump returns 0
     # on every valid .cu.o (host-only units included), so rc!=0 means the dump is untrustworthy.
@@ -241,17 +313,33 @@ def main(argv: list[str] | None = None) -> int:
     frames = [r for r in records if has_frame(r)]
     arches = sorted({r["arch"] for r in records})
 
+    # Annotate with the ptxas register budget. Only targets that actually spill pay for the extra
+    # `--dump-elf` dump (`--all` pays for all of them, and an unreadable one leaves the column blank
+    # instead of failing the gate).
+    capped: dict[str, dict[tuple[str | None, str], tuple[int | None, int | None]]] = {}
+    need = {r["file"] for r in spilling} | ({r["file"] for r in records} if args.all else set())
+    if need:
+        picked = [(rel, t) for rel, t in ((rel_name(t, base), t) for t in targets) if rel in need]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+            picked_caps = list(ex.map(lambda item: elf_caps_of(cuobjdump, item[1]), picked))
+        capped = {rel: caps for (rel, _t), caps in zip(picked, picked_caps)}
+    for r in records:
+        r["max_regs"], r["threads"] = lookup_caps(capped.get(r["file"], {}), r["arch"], r["mangled"])
+        r["at_cap"] = r["max_regs"] is not None and at_register_ceiling(r)
+    ceiling = [r for r in hot_spills if r["at_cap"]]
+
     print(f"## Law 4 Zero-Spill Audit (`cuobjdump`) — {len(targets)} target(s), {len(records)} kernel-arch entries ({', '.join(arches) or 'none'})\n")
     shown = records if args.all else spilling
     if shown:
-        print("| Status | Arch | Kernel | File | REGS | SMEM (B) | STACK (B) | LOCAL (B) | STL | LDL |")
+        print("| Status | Arch | Kernel | File | REGS/cap | SMEM (B) | STACK (B) | LOCAL (B) | STL | LDL |")
         print("|---|---|---|---|---:|---:|---:|---:|---:|---:|")
         for r in shown:
             if has_spill(r):
                 st = "FAIL(hot)" if r["hot"] else "ALLOWLIST(cold)"
             else:
                 st = "PASS(frame)" if r["stack"] else "PASS"
-            print(f"| {st} | `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | {r['smem']} | **{r['stack']}** | **{r['local']}** | **{r['stl']}** | **{r['ldl']}** |")
+            cap = r["regs"] if r["max_regs"] is None else f"{r['regs']}/{r['max_regs']}"
+            print(f"| {st} | `{r['arch']}` | `{r['name']}` | `{r['file']}` | {cap} | {r['smem']} | **{r['stack']}** | **{r['local']}** | **{r['stl']}** | **{r['ldl']}** |")
         print("")
     else:
         if uninspected:
@@ -267,8 +355,18 @@ def main(argv: list[str] | None = None) -> int:
         for r in frames:
             print(f"| `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | **{r['stack']}** |")
         print("")
+    if ceiling:
+        print(f"### Hot spills already at their register budget — no free registers left to spill less ({len(ceiling)})\n")
+        print("| Arch | Kernel | File | REGS/cap | Threads/block |")
+        print("|---|---|---|---:|---:|")
+        for r in ceiling:
+            print(f"| `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']}/{r['max_regs']} | {r['threads'] if r['threads'] is not None else '?'} |")
+        print("")
     print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), "
           f"**{len(frames)}** reserved stack frame(s) without local traffic, **{len(records)}** total kernel-arch entries checked.")
+    if ceiling:
+        print(f"**{len(ceiling)}** hot spill(s) sit on their `EIATTR_MAXREG_COUNT` budget, so only fewer live values "
+              "or a wider `__launch_bounds__` (fewer blocks per SM) can clear them.")
     if uninspected:
         print(f"\n**{len(uninspected)} target(s) could not be inspected** — this gate cannot vouch for them:")
         for rel, err in uninspected:
@@ -282,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         out_p.write_text(json.dumps({
             "targets": len(targets), "arches": arches, "total_entries": len(records),
             "hot_spill_count": len(hot_spills), "cold_spill_count": len(spilling) - len(hot_spills),
-            "frame_count": len(frames),
+            "frame_count": len(frames), "register_ceiling_count": len(ceiling),
             "uninspected": [{"file": rel, "error": err} for rel, err in uninspected],
             "empty_targets": empty_targets,
             "spills": spilling, "frames": frames, "all": records if args.all else None,
