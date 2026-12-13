@@ -193,12 +193,19 @@ def main() -> int:
             print("\n".join("  | " + line for line in out.strip().splitlines()))
 
         # Windows toolchains ship no demangler, so the cold allowlist must also match mangled
-        # identifiers: `ns::sym` hits only when every part is present.
+        # identifiers: `ns::sym` hits only when every part is present. Tokens are also matched
+        # case-insensitively, or the mixed-case `DeviceRadixSort` entry could never hit a lowercased row.
         checks += 1
         ok = (gate.is_cold_allowlisted("_ZN4tela5embed11rope_kernelEPKf")
               and gate.is_cold_allowlisted("tela::embed::rope_kernel")
               and not gate.is_cold_allowlisted("_ZN4tela5embed4copyEPf")
-              and not gate.is_cold_allowlisted("_ZN4tela6linear4int413gemm_swiglu_quant128_kernel"))
+              and not gate.is_cold_allowlisted("_ZN4tela6linear4int413gemm_swiglu_quant128_kernel")
+              and gate.is_cold_allowlisted(
+                  "cub::cub_200700_860_890_1200_ns::deviceradixsortdownsweepkernel<policy900,false,"
+                  "float,int,unsigned int,detail::identity_decomposer_t> color_fix.cu.obj")
+              and gate.is_cold_allowlisted(
+                  "cub_200700_860_890_1200_ns::deviceradixsortonesweepkernel<policy900,false,float,int,"
+                  "unsigned int,int,int,detail::identity_decomposer_t> color_fix.cu.obj"))
         print(f"{'PASS' if ok else 'FAIL'} allowlist-mangled-fallback")
         if not ok:
             failures += 1

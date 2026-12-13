@@ -154,8 +154,13 @@ def is_cold_allowlisted(low: str) -> bool:
     Windows toolchains ship neither `c++filt` nor `llvm-cxxfilt`, so `demangle_batch` returns the
     mangled name and `embed::rope_kernel` becomes `_ZN4tela5embed...11rope_kernelE...`; requiring
     every `::` part to be present keeps that row on the cold allowlist instead of a false hot spill.
+
+    Callers always pass a lowercased haystack, so tokens are lowered too: `DeviceRadixSort` is the
+    only mixed-case entry, and case-sensitive matching left the two vendored CUB radix-sort
+    instantiations in `seedvr2/kernels/color_fix.cu` reported as hot on `sm_120`.
     """
     for tok in COLD_ALLOWLIST:
+        tok = tok.lower()
         if tok in low:
             return True
         if "::" in tok and all(part in low for part in tok.split("::")):
