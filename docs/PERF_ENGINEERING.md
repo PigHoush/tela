@@ -151,3 +151,38 @@ The summary table reports `Kernel | Time(us) | SM% | DRAM% | L2% | L1% | TC% | F
 - **`COMPUTE-BOUND`** (`max(SM%, TC%, FMA%, XU%) >= 60%`): Math/Tensor Core pipe saturated — look at `TC%` vs `FMA%`/`XU%` to verify math lives on Tensor Cores rather than scalar ALU/SFU.
 - **`STALL-BOUND`**: Neither memory nor compute pipes are saturated — inspect **Top-2 Stalls** (`long_sb`, `short_sb`, `barrier`, `mio`, `lg`, `math_pipe`, `not_sel`) and `Occ%`/`Regs` to remove dependency chains, bank conflicts, or occupancy cliffs.
 - If `/proc/driver/nvidia/params` reports `RmProfilingAdminOnly != 0` for non-root users, the script stops immediately with the exact `NVreg_RestrictProfilingToAdminUsers=0` modprobe fix.
+
+---
+
+## 5. Static Register-Spill Gate (`scripts/check_spills.py`)
+
+`ncu` tells you what a kernel does on the hardware you own; the spill gate tells you, at build time and on every arch in the matrix, whether ptxas moved a value through local memory. It reads three things per CUDA object and combines them:
+
+| Lens | Source | What it answers |
+|---|---|---|
+| ptxas resource usage | `cuobjdump --dump-resource-usage` | `REG`, `STACK`, `SHARED`, `LOCAL` per kernel per arch |
+| SASS ground truth | `cuobjdump --dump-sass` | does any instruction actually touch local memory (`STL`/`LDL`) |
+| register budget | `cuobjdump --dump-elf` | the `EIATTR_MAXREG_COUNT` ptxas was held to, and `EIATTR_MAX_THREADS` of the launch block |
+
+A row is a spill only when a value really moves: `LOCAL > 0`, or `STL/LDL > 0` in the SASS. **A non-zero `STACK` alone is not a spill.** ptxas reserves ABI stack for an out-of-line call block (`IADD3 R1, R1, -0x8` on the stack pointer, `R2UR UR4, R1`, then a `CALL.REL.NOINC`) and may never write to it — `vae::prepare_qkv_dec_quant_kernel<true>` on `sm_120` is exactly that (`STACK:8`, `0 STL`, `0 LDL`, `STACK:0` on `sm_86`). Such rows are listed under **Reserved stack frames** and stay out of `--strict-hot`; `--strict-all` still rejects them because a reserved frame that nothing uses is waste, not traffic.
+
+### Reading `REGS/cap`
+
+The gate annotates every spilling row with the budget it was compiled under, so `55/56` and `168/168` are self-explanatory. `REGS >= cap` (with ptxas keeping one register of slack, so `cap - 1` also counts) means the kernel is **at its register ceiling**: there is nothing left to allocate, and the spill can only be removed by shrinking live values or by widening the launch bounds, which trades occupancy for registers. A row like `40/255` had plenty of head-room, so the pressure is a scheduling/aliasing artifact rather than a hard cap.
+
+`cap` comes from the ELF layer, which is arch-scoped: a fatbin object repeats the same `.nv.info.<mangled>` section once per embedded cubin, and a kernel can legitimately be capped differently on `sm_86` than on `sm_120`. The extra `--dump-elf` pass runs only for targets that actually spill (or for every target under `--all`), so the gate stays cheap on a clean build.
+
+### Modes, allowlist, and fail-closed behaviour
+
+- **Report mode (current CI default).** `python3 scripts/check_spills.py build` prints the tables and exits `0`; `Linux CPU Tests (sm_86;89;120 Release + Spills)` flips it to `--strict-hot` once the pre-existing hot spills reach zero.
+- **`--strict-hot`** fails on any non-allowlisted spill. **`--strict-all`** additionally fails on cold spills and on reserved stack frames. **`--allow-unparsed`** downgrades "could not inspect" to a warning.
+- **Cold allowlist** (`COLD_ALLOWLIST` in the script) covers one-time or weight-time kernels — calibration, Hessian/GPTQ, weight packing, RoPE tables, random fills, vendored CUB radix sort — where stack traffic is bounded by load-time work rather than per-token latency. The match is case-insensitive and also runs against mangled identifiers, because Windows toolchains ship no `c++filt`/`llvm-cxxfilt`.
+- **Fail-closed.** If `--dump-resource-usage` or `--dump-sass` fails, the target is recorded as *uninspected* and `--strict-*` returns `1` instead of reading the missing dump as "no spills". The same rule makes a failed SASS dump keep a reserved frame counted as a spill (`sass_unknown`): absence of evidence is never evidence of a clean kernel.
+- Use `--arch sm_120a` to audit Blackwell-only objects (`*_120a.cu`), `--json <path>` for the machine-readable report (`spills`, `frames`, `register_ceiling_count`, `max_regs`, `threads`, `at_cap`), and `--all` to print every kernel-arch entry with its `REGS/cap`.
+
+### Triage order for a failing row
+
+1. Look at `REGS/cap`. At the ceiling? Only fewer live values or wider launch bounds help — re-read the register budget before touching the code.
+2. Not at the ceiling? The spill is usually an out-of-line call (the callee's ABI frame forces a caller-visible slot) or a value that both branches of a hot loop keep live; recomputing it after the barrier is the usual fix.
+3. Confirm with `--arch` on the exact arch and with the corresponding `ncu` capture from §4 — a spill that the gate reports but `ncu` shows no local traffic on your GPU means the row is arch-specific and your card never executes that path.
+
