@@ -154,6 +154,22 @@ def main() -> int:
                                 and all((x.get("stack") or 0) == 0 for x in (r.get("spills") or [])),
                                 "expected rc=1, one uninspected entry mentioning dump-sass, no spill rows"))
 
+        # Directory discovery must accept both POSIX (*.cu.o) and MSVC/Ninja (*.cu.obj) naming.
+        checks += 1
+        scan = work / "scan"
+        scan.mkdir()
+        (scan / "posix.cu.o").write_bytes(b"\x7fELF")
+        (scan / "msvc.cu.obj").write_bytes(b"\x7fELF")
+        (scan / "test_ignored.cu.obj").write_bytes(b"\x7fELF")
+        p = subprocess.run([sys.executable, str(GATE), str(scan), "--cuobjdump", stubs["clean"]],
+                           capture_output=True, text=True, cwd=work)
+        out = p.stdout + p.stderr
+        ok = p.returncode == 0 and "2 target(s)" in out and "test_ignored" not in out
+        print(f"{'PASS' if ok else 'FAIL'} dir-discovery-both-suffixes: rc={p.returncode}")
+        if not ok:
+            failures += 1
+            print("\n".join("  | " + line for line in out.strip().splitlines()))
+
     print(f"\n{checks - failures}/{checks} checks passed")
     return 1 if failures else 0
 

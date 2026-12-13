@@ -32,13 +32,25 @@ def find_tool(name: str, explicit: str | None = None) -> str:
     raise FileNotFoundError(f"Required tool '{name}' not found in PATH or /usr/local/cuda/bin")
 
 
+# MSVC/Ninja (Windows) names CUDA objects `*.cu.obj`; POSIX toolchains use `*.cu.o`.
+CU_OBJECT_GLOBS = ("*.cu.o", "*.cu.obj")
+
+
+def _discover_cuda_objects(root: Path) -> list[Path]:
+    found: dict[Path, None] = {}
+    for pattern in CU_OBJECT_GLOBS:
+        for c in root.rglob(pattern):
+            found[c] = None
+    return sorted(found)
+
+
 def discover_targets(paths: list[str], include_tests: bool) -> list[Path]:
     out: dict[Path, None] = {}
     for raw in paths:
         p = Path(raw)
         if not p.exists():
             raise FileNotFoundError(f"Path not found: {raw}")
-        for c in ([p] if p.is_file() else sorted(p.rglob("*.cu.o"))):
+        for c in ([p] if p.is_file() else _discover_cuda_objects(p)):
             if not p.is_file() and not include_tests and ("/test_" in c.as_posix() or "CMakeFiles/test_" in c.as_posix()):
                 continue
             out[c.resolve()] = None
@@ -106,8 +118,14 @@ def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[lis
 
 
 def demangle_batch(symbols: list[str]) -> dict[str, str]:
-    unique, cppfilt = sorted(set(symbols)), shutil.which("c++filt")
-    if not unique or not cppfilt:
+    unique = sorted(set(symbols))
+    if not unique:
+        return {}
+    # `c++filt` ships with binutils; Windows toolchains usually only have `llvm-cxxfilt`.
+    cppfilt = next((p for name in ("c++filt", "llvm-cxxfilt") if (p := shutil.which(name))), None)
+    if cppfilt is None:
+        print("check_spills: no c++filt/llvm-cxxfilt on PATH; cold-spill allowlist matching falls back to mangled names",
+              file=sys.stderr)
         return {s: s for s in unique}
     p = subprocess.run([cppfilt], input="\n".join(unique) + "\n", capture_output=True, text=True)
     lines = p.stdout.splitlines() if p.returncode == 0 else []
