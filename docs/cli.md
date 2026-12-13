@@ -849,6 +849,27 @@ curl -s -X POST http://127.0.0.1:8765/free
 
 `tela serve` accepts `--crf <0..51>` and `--pix-fmt <yuv420p|yuv444p>` as server-wide `.mp4` defaults (falling back to `$TELA_CRF` / `16` and `yuv420p`), overridable per request via JSON `"crf"` and `"pix_fmt"`. A thin zero-dependency ComfyUI custom node pack talking to `/v1/*` lives in [`comfyui/`](../comfyui/README.md). `--port <n>` is shorthand for `--listen 127.0.0.1:<n>` and rejects values outside `1..65535`.
 
+### Server Flags
+
+Render flags are accepted after `tela serve` as `--key value` pairs and forwarded to the engine unchanged; the flags below are server-only.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--port <n>` | `8765` | Shorthand for `--listen 127.0.0.1:<n>`; accepts `1..65535` only. |
+| `--listen <host:port>` | `127.0.0.1:8765` | Bind address. An empty host (`:8765`) opens `0.0.0.0`, IPv6 needs brackets (`[::1]:8765`). Overrides `TELA_LISTEN`. |
+| `--device <n>` | `0` | CUDA device index the server loads and renders on. |
+| `--cors-origin <origin>` | unset (no CORS header) | Echoed as `Access-Control-Allow-Origin` on every response, so a browser front-end on another origin can call `/v1/*`. CR/LF is rejected. Overrides `TELA_CORS_ORIGIN`. |
+| `--work-dir <dir>` | unset -> `tela_serve_<pid>_<rand>` in the OS temp dir, removed on shutdown | Holds uploaded refs, masks, and rendered `.mp4`. An explicit directory survives shutdown. Overrides `TELA_WORK_DIR`. |
+| `--job-ttl-s <n>` | `3600` | Seconds a finished (`completed` / `failed`) video job and its artifact stay pollable before reaping; `0` disables expiry. |
+| `--max-work-mb <n>` | `0` (unbounded) | Artifact budget for the work dir across all jobs; past the cap the oldest finished jobs are evicted. |
+| `--max-body-mb <n>` | `256` | Largest accepted request body, multipart uploads included. Must be positive. |
+| `--max-queue <n>` | `64` | Live video-job records (queued, running, finished-but-unreaped). A full queue evicts finished jobs first, then replies `503` with `Retry-After: 5`. Must be positive. |
+| `--log-format <text\|json>` | `text` | Access-log encoding: one human line or one JSON object per request and per job transition. |
+| `--allow-local-paths` | off | Lets clients pass server-side filesystem paths in `refs` / `image` instead of uploading bytes or data URIs. |
+| `--allow-legacy-render` | off | Re-enables the deprecated `POST /render` shim; without it that route answers `404`. |
+| `--api-key <key>`, `--api-key-file <path>` | unset | See *API Key Authentication* below; `TELA_API_KEY` is the environment fallback. |
+
+
 ### API Key Authentication (`--api-key` / `--api-key-file` / `TELA_API_KEY`)
 
 By default `tela serve` binds `127.0.0.1:8765` with no authentication. Pass `--api-key <key>`, `--api-key-file <path>`, or set `TELA_API_KEY` (used when neither flag is passed) to gate every `/v1/*` route plus `/free` and `/render`:
@@ -1062,6 +1083,9 @@ Explicit CLI flags override environment variables.
 | `TELA_PRELOAD_CODECS` | `off` | Set `1`, `true`, or `on` to keep Qwen3-VL and VAEs resident in host RAM when host RAM exceeds 40 GB with `--quant text=int4` (36 GB with `text=int8`) and VRAM budget exceeds 12 GB. Overridden by `--preload-codecs`. |
 | `TELA_PREVIEW_PROTO` | `auto` | Force terminal preview protocol: `auto`, `kitty`, or `ansi`. |
 | `TELA_API_KEY` | unset | Optional API key required on `tela serve` `/v1/*`, `/free`, and `/render` routes when neither `--api-key` nor `--api-key-file` is passed. |
+| `TELA_LISTEN` | unset -> `127.0.0.1:8765` | Default `tela serve` bind address as `host:port` (empty host opens `0.0.0.0`, IPv6 in brackets). Overridden by `--listen` / `--port`. |
+| `TELA_WORK_DIR` | unset -> temp `tela_serve_<pid>_<rand>`, deleted on shutdown | Serve work dir for uploaded refs, masks, and outputs; a set directory survives shutdown. Overridden by `--work-dir`. |
+| `TELA_CORS_ORIGIN` | unset | Value echoed in `Access-Control-Allow-Origin` on `tela serve` responses; CR/LF rejected. Overridden by `--cors-origin`. |
 | `NO_COLOR` | unset | Any non-empty value disables ANSI color and Kitty Graphics, falling back to 7-bit monochrome ASCII. |
 | `TERM`, `TERM_PROGRAM`, `KITTY_WINDOW_ID`, `TMUX`, `STY` | OS terminal | Terminal capability probes used by `--preview auto` and Kitty Graphics detection. |
 | `TMPDIR` | OS temp dir | Temp directory for transient CodecOPSD MP4 motion-vector extraction. |
