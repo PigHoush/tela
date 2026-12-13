@@ -138,8 +138,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Report mode until the 7 pre-existing CUDA 12.8 hot spills are zeroed, then flip to --strict-hot.
-          python3 scripts/check_spills.py build
+          # Ratchet: fails on a hot spill that is new or that got worse, so new debt is blocked now
+          # while the known, hardware-blocked set stays visible in scripts/spills_baseline.json.
+          python3 scripts/check_spills.py build --strict-hot --baseline scripts/spills_baseline.json --json build/spills.json
 
       - name: Run CPU tests (zero skips allowed)
         shell: bash

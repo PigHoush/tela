@@ -8,6 +8,10 @@ it is reported in its own section instead of being counted as a spill.
 Each hot row is annotated with the register budget ptxas was held to (`EIATTR_MAXREG_COUNT` from
 `--dump-elf`), so a reviewer can tell "ptxas left registers unused" from "this kernel is already at
 its `__launch_bounds__` ceiling, so only fewer live values can clear it".
+
+`--baseline FILE` turns the report into a ratchet: the spills listed in the file are reported as
+`BASELINE` and `--strict-hot` then fails only on spills that are new or that got worse, so CI can
+block new debt while a set of known, hardware-blocked spills is still being cleaned up.
 """
 
 from __future__ import annotations
@@ -168,6 +172,98 @@ def at_register_ceiling(r: dict) -> bool:
     return budget is not None and r["regs"] >= budget - 1
 
 
+# The fields a baseline row can regress on. `regs` is deliberately absent: a fix that frees
+# registers (wider launch bounds, fewer live values) legitimately *raises* the allocated count.
+BASELINE_ROW_FIELDS = ("stl", "ldl", "stack", "local")
+
+# `_GLOBAL__N__<tu hash>_<line>_<file>_<hash>` is an anonymous-namespace tag that changes whenever the
+# translation unit is edited, so a baseline keyed on the raw mangled name would go stale on any
+# unrelated change to that kernel's file.
+ANON_NS_TAG_RE = re.compile(r"_GLOBAL__N__[0-9a-f]+_\d+_[A-Za-z0-9_.]*?_[0-9a-f]{8}")
+
+
+def mangled_stem(mangled: str) -> str:
+    """Mangled identifier without the volatile anonymous-namespace TU tag.
+
+    The tag is a length-prefixed component, and a namespace whose own name ends in a digit (`w4a8`,
+    `int4`) has its length prefix glued to the tag's (`...4w4a8` + `47_GLOBAL__N__...` = `847`), so
+    the digit run is split by the only suffix that actually measures the tag.
+    """
+    out, i = "", 0
+    while (k := mangled.find("_GLOBAL__N__", i)) != -1:
+        tag = ANON_NS_TAG_RE.match(mangled, k)
+        if tag is None:
+            out, i = out + mangled[i:k + len("_GLOBAL__N__")], k + len("_GLOBAL__N__")
+            continue
+        j = k
+        while j > i and mangled[j - 1].isdigit():
+            j -= 1
+        cut = j
+        for c in range(j, k):
+            if mangled[c:k].isdigit() and int(mangled[c:k]) == len(tag.group(0)):
+                cut = c  # keep the namespace length prefix, drop the tag's
+                break
+        out, i = out + mangled[i:cut], tag.end()
+    return out + mangled[i:]
+
+
+def source_of(file: str) -> str:
+    """The source path a baseline entry is keyed on, from the object path a report prints.
+
+    Builds name objects `CMakeFiles/<target>.dir/<source>.cu.o` (POSIX) or `...cu.obj` (MSVC/Ninja);
+    standalone probes keep whatever name they have.
+    """
+    path = file.replace("\\", "/")
+    if ".dir/" in path:
+        path = path.split(".dir/", 1)[1]
+    for suffix in (".cu.o", ".cu.obj"):
+        if path.endswith(suffix):
+            return path[: -len(suffix)] + ".cu"
+    return path
+
+
+def load_baseline(path: str) -> list[dict]:
+    """Read `--baseline`, raising ValueError on anything that is not a usable entry list.
+
+    A baseline is the ratchet's floor: if it cannot be read the gate must refuse to guess whether
+    the spills it is looking at are known, so every problem here is fatal rather than a warning.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("no 'entries' list")
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict) or "arch" not in entry or "source" not in entry:
+            raise ValueError(f"entry {i} is missing 'arch' or 'source'")
+        if not (entry.get("name") or entry.get("mangled_stem")):
+            raise ValueError(f"entry {i} has neither 'name' nor 'mangled_stem'")
+        for field in BASELINE_ROW_FIELDS:
+            if not isinstance(entry.get(field), int):
+                raise ValueError(f"entry {i} field '{field}' must be an integer")
+    return entries
+
+
+def match_baseline(row: dict, entries: list[dict]) -> dict | None:
+    """The baseline entry that owns this row, keyed on (arch, source) + name or mangled stem.
+
+    Matching on the mangled stem as well as the printed name keeps the file usable on a toolchain
+    without `c++filt` (the row is then printed under its mangled identifier) and across the
+    anonymous-namespace tag churn described in `mangled_stem`.
+    """
+    src, stem = source_of(row["file"]), mangled_stem(row["mangled"])
+    for entry in entries:
+        if entry["arch"] == row["arch"] and entry["source"] == src and (
+            entry.get("name") == row["name"] or entry.get("mangled_stem") == stem
+        ):
+            return entry
+    return None
+
+
+def regresses(row: dict, entry: dict) -> bool:
+    """True when a baselined row spills more than the baseline recorded for it."""
+    return any(row[field] > entry[field] for field in BASELINE_ROW_FIELDS)
+
+
 def inspect_file(cuobjdump: str, path: Path, base_dir: Path | None) -> tuple[list[tuple], str, str]:
     """Return (rows, rel, error). A non-empty error means cuobjdump produced no usable dump."""
     rel = rel_name(path, base_dir)
@@ -274,9 +370,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--filter", default="", help="Substring filter on demangled kernel name or file")
     ap.add_argument("--all", action="store_true", help="Print all inspected kernels, not just spilling ones")
     ap.add_argument("--json", dest="json_path", default="", help="Write JSON report to path")
+    ap.add_argument("--baseline", default="", metavar="FILE",
+                    help="Ratchet against known hot spills: entries that match are reported as BASELINE and "
+                         "only unbaselined spills or rows that got worse fail --strict-hot")
     ap.add_argument("--cuobjdump", default=None, help="Explicit path to cuobjdump")
     ap.add_argument("--jobs", type=int, default=min(16, max(1, os.cpu_count() or 4)), help="Parallel workers")
     args = ap.parse_args(argv)
+
+    # A baseline is the ratchet's floor, so an unusable one is fatal before any scanning happens:
+    # guessing here would either hide new debt or fail on rows that are perfectly fine.
+    baseline_entries: list[dict] = []
+    if args.baseline:
+        try:
+            loaded = load_baseline(args.baseline)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"check_spills: cannot use --baseline {args.baseline}: {exc}", file=sys.stderr)
+            return 1
+        if args.strict_all:
+            # It still has to be readable, but `--strict-all` rejects every spill by design, so a
+            # baseline must not blur that verdict.
+            print("check_spills: --strict-all ignores --baseline (it rejects every spill)", file=sys.stderr)
+        else:
+            baseline_entries = loaded
 
     cuobjdump, targets = find_tool("cuobjdump", args.cuobjdump), discover_targets(args.paths, args.include_tests)
     if not targets:
@@ -303,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         allow = is_cold_allowlisted(low)
         records.append({
             "file": rel, "arch": arch, "mangled": mangled, "name": short,
+            "mangled_stem": mangled_stem(mangled),
             "regs": regs, "smem": smem, "stack": stack, "local": local, "stl": stl, "ldl": ldl,
             "hot": not allow, "allowlisted": allow, "sass_unknown": rel in uninspected_files,
         })
@@ -323,10 +439,24 @@ def main(argv: list[str] | None = None) -> int:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             picked_caps = list(ex.map(lambda item: elf_caps_of(cuobjdump, item[1]), picked))
         capped = {rel: caps for (rel, _t), caps in zip(picked, picked_caps)}
+    # Entry ids are stable because the file is parsed once and its dicts are never copied, so the
+    # pruning pass below can tell "this row accounted for the entry" from "this entry is stale".
+    matched_baseline: set[int] = set()
     for r in records:
         r["max_regs"], r["threads"] = lookup_caps(capped.get(r["file"], {}), r["arch"], r["mangled"])
         r["at_cap"] = r["max_regs"] is not None and at_register_ceiling(r)
+        # Only a row that still spills can account for an entry: a fixed kernel is still listed here
+        # with `0` STL/LDL, and letting it "match" would hide the entry from the prune hints instead
+        # of retiring it.
+        spills = has_spill(r)
+        entry = match_baseline(r, baseline_entries) if baseline_entries and spills else None
+        r["baselined"] = entry is not None
+        r["regression"] = bool(entry is not None and regresses(r, entry))
+        if entry is not None:
+            matched_baseline.add(id(entry))
     ceiling = [r for r in hot_spills if r["at_cap"]]
+    new_debt = [r for r in hot_spills if not r["baselined"]]
+    regressions = [r for r in hot_spills if r["regression"]]
 
     print(f"## Law 4 Zero-Spill Audit (`cuobjdump`) — {len(targets)} target(s), {len(records)} kernel-arch entries ({', '.join(arches) or 'none'})\n")
     shown = records if args.all else spilling
@@ -334,7 +464,11 @@ def main(argv: list[str] | None = None) -> int:
         print("| Status | Arch | Kernel | File | REGS/cap | SMEM (B) | STACK (B) | LOCAL (B) | STL | LDL |")
         print("|---|---|---|---|---:|---:|---:|---:|---:|---:|")
         for r in shown:
-            if has_spill(r):
+            if r["regression"]:
+                st = "FAIL(regression)"
+            elif r["baselined"] and has_spill(r):
+                st = "BASELINE(ceiling)" if r["at_cap"] else "BASELINE"
+            elif has_spill(r):
                 st = "FAIL(hot)" if r["hot"] else "ALLOWLIST(cold)"
             else:
                 st = "PASS(frame)" if r["stack"] else "PASS"
@@ -355,18 +489,35 @@ def main(argv: list[str] | None = None) -> int:
         for r in frames:
             print(f"| `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | **{r['stack']}** |")
         print("")
-    if ceiling:
-        print(f"### Hot spills already at their register budget — no free registers left to spill less ({len(ceiling)})\n")
+    # With a baseline the ceiling section only lists what is *not* already accepted, so it keeps
+    # pointing at work that is new instead of repeating the baselined table.
+    ceiling_new = [r for r in ceiling if not r["baselined"]]
+    if ceiling_new:
+        print(f"### Hot spills already at their register budget — no free registers left to spill less ({len(ceiling_new)})\n")
         print("| Arch | Kernel | File | REGS/cap | Threads/block |")
         print("|---|---|---|---:|---:|")
-        for r in ceiling:
+        for r in ceiling_new:
             print(f"| `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']}/{r['max_regs']} | {r['threads'] if r['threads'] is not None else '?'} |")
         print("")
-    print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), "
+    known = f" (**{len(hot_spills) - len(new_debt)}** baselined, **{len(new_debt)}** new, **{len(regressions)}** regressed)" if baseline_entries else ""
+    print(f"Summary: **{len(hot_spills)}** hot spill(s){known}, **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), "
           f"**{len(frames)}** reserved stack frame(s) without local traffic, **{len(records)}** total kernel-arch entries checked.")
     if ceiling:
         print(f"**{len(ceiling)}** hot spill(s) sit on their `EIATTR_MAXREG_COUNT` budget, so only fewer live values "
               "or a wider `__launch_bounds__` (fewer blocks per SM) can clear them.")
+    if baseline_entries:
+        # Only hint at prunable entries for arches this run actually scanned: a local `--arch sm_89`
+        # run must not report fifteen "resolved" sm_120/sm_120a entries it never looked at.
+        stale = [e for e in baseline_entries if id(e) not in matched_baseline and e["arch"] in arches]
+        if stale and not args.filter:
+            print(f"\n**{len(stale)}** baseline entr{'y' if len(stale) == 1 else 'ies'} no longer spills — "
+                  f"prune them from `{args.baseline}`:")
+            for e in stale:
+                print(f"- `{e['arch']}` `{e.get('name') or e['mangled_stem']}` ({e['source']})")
+        skipped = [e for e in baseline_entries if e["arch"] not in arches]
+        if skipped:
+            print(f"\n{len(skipped)} baseline entr{'y' if len(skipped) == 1 else 'ies'} not covered by this run "
+                  f"({', '.join(sorted({e['arch'] for e in skipped}))}); they were left untouched.")
     if uninspected:
         print(f"\n**{len(uninspected)} target(s) could not be inspected** — this gate cannot vouch for them:")
         for rel, err in uninspected:
@@ -381,6 +532,13 @@ def main(argv: list[str] | None = None) -> int:
             "targets": len(targets), "arches": arches, "total_entries": len(records),
             "hot_spill_count": len(hot_spills), "cold_spill_count": len(spilling) - len(hot_spills),
             "frame_count": len(frames), "register_ceiling_count": len(ceiling),
+            "baseline": args.baseline or None,
+            "baselined_count": sum(1 for r in hot_spills if r["baselined"]),
+            "new_hot_spill_count": len(new_debt), "regression_count": len(regressions),
+            "baseline_stale": [{"arch": e["arch"], "source": e["source"],
+                                "name": e.get("name") or e.get("mangled_stem")}
+                               for e in baseline_entries
+                               if id(e) not in matched_baseline and e["arch"] in arches],
             "uninspected": [{"file": rel, "error": err} for rel, err in uninspected],
             "empty_targets": empty_targets,
             "spills": spilling, "frames": frames, "all": records if args.all else None,
@@ -389,8 +547,12 @@ def main(argv: list[str] | None = None) -> int:
     strict = args.strict_all or args.strict_hot
     if uninspected and strict and not args.allow_unparsed:
         return 1
-    # `--strict-all` keeps its old reach: it also rejects a frame that was reserved but never used.
-    return 1 if (args.strict_all and (spilling or frames)) or (args.strict_hot and hot_spills) else 0
+    # `--strict-all` keeps its old reach and ignores the baseline: it also rejects a frame that was
+    # reserved but never used. `--strict-hot` accepts baselined rows but fails on new debt or on a
+    # baselined row that got worse.
+    if args.strict_all:
+        return 1 if (spilling or frames) else 0
+    return 1 if (args.strict_hot and (new_debt or regressions)) else 0
 
 
 if __name__ == "__main__":

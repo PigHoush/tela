@@ -18,6 +18,7 @@ import check_spills as gate
 
 RES_CLEAN = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:0 SHARED:1024 LOCAL:0")
 RES_SPILL = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:24 SHARED:1024 LOCAL:0")
+
 # A reserved ABI frame with zero local traffic: ptxas allocates `IADD3 R1, R1, -0x8` for an out-of-line
 # block and never stores anything, so this must not be reported as a register spill.
 RES_FRAME = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:8 SHARED:1024 LOCAL:0")
@@ -139,6 +140,21 @@ def run_gate(dumper: str, flags: tuple[str, ...], work: Path) -> tuple[int, str]
     cmd = [sys.executable, str(GATE), str(target), "--cuobjdump", dumper, *flags]
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=work)
     return p.returncode, p.stdout + p.stderr
+
+
+def baseline_entry(**over) -> dict:
+    """One entry matching the `spill` stub: `fake.cu.o` -> source `fake.cu`, one spilling kernel."""
+    entry = {"arch": "sm_89", "source": "fake.cu", "mangled_stem": "_Z6kernelPf",
+             "stl": 1, "ldl": 1, "stack": 24, "local": 0, "regs": 40, "max_regs": 40}
+    entry.update(over)
+    return entry
+
+
+def write_baseline(work: Path, name: str, entries: list[dict] | None = None, text: str | None = None) -> str:
+    path = work / f"{name}.json"
+    path.write_text(text if text is not None else json.dumps({"entries": entries}),
+                    encoding="utf-8", newline="")
+    return str(path)
 
 
 def main() -> int:
@@ -283,6 +299,89 @@ def main() -> int:
               and not gate.at_register_ceiling({"regs": 40, "max_regs": 255})
               and not gate.at_register_ceiling({"regs": 40, "max_regs": None}))
         print(f"{'PASS' if ok else 'FAIL'} elf-register-budget-parsing caps={caps}")
+        if not ok:
+            failures += 1
+
+        # `--baseline` ratchet: a baselined row must pass, new debt and regressions must fail, and a
+        # baseline that cannot be read is fatal instead of being treated as "nothing is known".
+        def run_base(cid: str, entries: list[dict] | None, flags: tuple[str, ...], want_rc: int,
+                     expect: tuple[str, ...] = (), absent: tuple[str, ...] = (),
+                     text: str | None = None, dumper: str = "spill", delete: bool = False) -> None:
+            nonlocal failures, checks
+            checks += 1
+            path = write_baseline(work, f"bl_{cid}", entries, text=text)
+            if delete:
+                Path(path).unlink()
+            rc, out = run_gate(stubs[dumper], flags + ("--baseline", path), work)
+            missing = [e for e in expect if e not in out]
+            leaked = [e for e in absent if e in out]
+            ok = rc == want_rc and not missing and not leaked
+            print(f"{'PASS' if ok else 'FAIL'} {cid}: rc={rc} expected={want_rc}")
+            if not ok:
+                failures += 1
+                print(f"  missing={missing} leaked={leaked}")
+                print("\n".join("  | " + line for line in out.strip().splitlines()))
+
+        run_base("baseline-match", [baseline_entry()], ("--strict-hot",), 0,
+                 ("BASELINE", "**1** baselined", "**0** new"))
+        run_base("baseline-new-debt", [baseline_entry(mangled_stem="_Zother")], ("--strict-hot",), 1,
+                 ("FAIL(hot)", "**1** new"))
+        # stl 1 -> 0 recorded: the row spills more than the baseline allows.
+        run_base("baseline-regression", [baseline_entry(stl=0)], ("--strict-hot",), 1,
+                 ("FAIL(regression)", "**1** regressed"))
+        run_base("baseline-fail-closed-missing", None, ("--strict-hot",), 1,
+                 ("cannot use --baseline",), delete=True)
+        run_base("baseline-fail-closed-malformed", None, ("--strict-hot",), 1,
+                 ("cannot use --baseline",), text="{not json")
+        # Only `{"entries": [...]}` is a baseline: a bare array is not documented, so it must not be
+        # silently accepted as one.
+        run_base("baseline-fail-closed-bare-list", None, ("--strict-hot",), 1,
+                 ("cannot use --baseline",), text='[{"arch": "sm_89"}]')
+        # An entry for an arch this run never scanned must not be reported as resolved.
+        run_base("baseline-stale-arch-scoped",
+                 [baseline_entry(), baseline_entry(arch="sm_120", mangled_stem="_Zfar")],
+                 ("--strict-hot",), 0, ("not covered by this run",), absent=("no longer spills",))
+        # ... while an entry on a scanned arch that stopped spilling is a prune hint.
+        run_base("baseline-stale-prune",
+                 [baseline_entry(), baseline_entry(mangled_stem="_Zgone")],
+                 ("--strict-hot",), 0, ("no longer spills", "prune"))
+        # A kernel that was fixed is still listed as a row (with 0 STL/LDL), so it must retire its
+        # entry rather than count as "this entry is still needed".
+        run_base("baseline-stale-after-fix", [baseline_entry()], ("--strict-hot",), 0,
+                 ("no longer spills", "prune"), absent=("BASELINE",), dumper="clean")
+        # `--strict-all` keeps rejecting everything, baseline or not.
+        run_base("baseline-strict-all-ignores", [baseline_entry()], ("--strict-all",), 1,
+                 ("FAIL(hot)", "ignores --baseline"), absent=("BASELINE",))
+
+        # JSON has to expose the ratchet counters for CI dashboards and for regenerating the file.
+        checks += 1
+        path = write_baseline(work, "bl_json", [baseline_entry()])
+        report_path = work / "report_baseline.json"
+        p = subprocess.run([sys.executable, str(GATE), str(work / "fake.cu.o"), "--cuobjdump", stubs["spill"],
+                            "--strict-hot", "--baseline", path, "--json", str(report_path)],
+                           capture_output=True, text=True, cwd=work)
+        rep = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        ok = (p.returncode == 0 and rep.get("baselined_count") == 1 and rep.get("new_hot_spill_count") == 0
+              and rep.get("regression_count") == 0 and (rep.get("baseline") or "").endswith("bl_json.json")
+              and all(x.get("baselined") for x in (rep.get("spills") or [])))
+        print(f"{'PASS' if ok else 'FAIL'} json-report-baseline: rc={p.returncode} "
+              f"baselined={rep.get('baselined_count')} new={rep.get('new_hot_spill_count')}")
+        if not ok:
+            failures += 1
+            print(f"  report={json.dumps(rep, indent=None)[:400]}")
+
+        # Helper contract: object path -> source key, anonymous-namespace tag stripped, regression rule.
+        checks += 1
+        anon = "_ZN4tela6linear5nvfp46detail52_GLOBAL__N__87f4764b_19_nvfp4_quant_120a_cu_fdd10ba730quantize"
+        ok = (gate.source_of("CMakeFiles/tela_kernels.dir/src/kernels/flash/flash.cu.o") == "src/kernels/flash/flash.cu"
+              and gate.source_of("CMakeFiles\\tela_kernels.dir\\src\\kernels\\flash\\flash.cu.obj") == "src/kernels/flash/flash.cu"
+              and gate.source_of("probe_120a.obj") == "probe_120a.obj"
+              and gate.mangled_stem(anon) == "_ZN4tela6linear5nvfp46detail30quantize"
+              and gate.regresses({"stl": 2, "ldl": 2, "stack": 8, "local": 0},
+                                 {"stl": 2, "ldl": 2, "stack": 8, "local": 0}) is False
+              and gate.regresses({"stl": 3, "ldl": 2, "stack": 8, "local": 0},
+                                 {"stl": 2, "ldl": 2, "stack": 8, "local": 0}) is True)
+        print(f"{'PASS' if ok else 'FAIL'} baseline-helpers")
         if not ok:
             failures += 1
 

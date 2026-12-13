@@ -174,11 +174,27 @@ The gate annotates every spilling row with the budget it was compiled under, so 
 
 ### Modes, allowlist, and fail-closed behaviour
 
-- **Report mode (current CI default).** `python3 scripts/check_spills.py build` prints the tables and exits `0`; `Linux CPU Tests (sm_86;89;120 Release + Spills)` flips it to `--strict-hot` once the pre-existing hot spills reach zero.
-- **`--strict-hot`** fails on any non-allowlisted spill. **`--strict-all`** additionally fails on cold spills and on reserved stack frames. **`--allow-unparsed`** downgrades "could not inspect" to a warning.
+- **Report mode.** `python3 scripts/check_spills.py build` prints the tables and exits `0`; CI runs it as `--strict-hot --baseline scripts/spills_baseline.json` (see the next section), so a new hot spill fails the build while the known set stays visible.
+- **`--strict-hot`** fails on any non-baselined hot spill. **`--strict-all`** additionally fails on cold spills and on reserved stack frames, and ignores `--baseline` (it already rejects everything a baseline could excuse). **`--allow-unparsed`** downgrades "could not inspect" to a warning.
 - **Cold allowlist** (`COLD_ALLOWLIST` in the script) covers one-time or weight-time kernels — calibration, Hessian/GPTQ, weight packing, RoPE tables, random fills, vendored CUB radix sort — where stack traffic is bounded by load-time work rather than per-token latency. The match is case-insensitive and also runs against mangled identifiers, because Windows toolchains ship no `c++filt`/`llvm-cxxfilt`.
 - **Fail-closed.** If `--dump-resource-usage` or `--dump-sass` fails, the target is recorded as *uninspected* and `--strict-*` returns `1` instead of reading the missing dump as "no spills". The same rule makes a failed SASS dump keep a reserved frame counted as a spill (`sass_unknown`): absence of evidence is never evidence of a clean kernel.
 - Use `--arch sm_120a` to audit Blackwell-only objects (`*_120a.cu`), `--json <path>` for the machine-readable report (`spills`, `frames`, `register_ceiling_count`, `max_regs`, `threads`, `at_cap`), and `--all` to print every kernel-arch entry with its `REGS/cap`.
+
+### Baseline ratchet (`--baseline`)
+
+`COLD_ALLOWLIST` lives in the script and can only excuse a kernel that never sits on a hot path. A hot spill that is blocked on something other than code — a register budget that is already at its `__launch_bounds__` ceiling, or a kernel this repo cannot compile for the arch that needs attention — would poison `--strict-hot` for everyone until it is fixed. `--baseline FILE` expresses that set as data instead:
+
+```bash
+python3 scripts/check_spills.py build --strict-hot --baseline scripts/spills_baseline.json --json build/spills.json
+```
+
+- Every spilling row is matched against the file by `(arch, source)` plus the demangled `name` **or** `mangled_stem`. `source` is the object path with the build directory and the `.cu.o`/`.cu.obj` suffix stripped, and `mangled_stem` is the mangled identifier with the anonymous-namespace TU tag removed (`_GLOBAL__N__<hash>_<line>_<file>_<hash>` changes on any edit to that translation unit). The stem is what makes the same baseline usable on a toolchain without `c++filt` — Windows runs print mangled identifiers — and across unrelated edits to the kernel's file.
+- A matched row prints as `BASELINE` or `BASELINE(ceiling)` and passes. A row that is **not** in the file is new debt and fails (`FAIL(hot)`). A matched row with a larger `STL`, `LDL`, `STACK`, or `LOCAL` than the file records fails (`FAIL(regression)`), so the baseline is a floor and never a licence to get worse.
+- The summary and the ceiling table only carry the new part (`N hot spill(s) (M baselined, K new, R regressed)`), so a green run still shows what is left to do instead of repeating the accepted set.
+- **Fail-closed.** A missing or malformed `--baseline` exits `1`: the gate must not guess whether the spills in front of it are known.
+- **Stale hints are arch-scoped.** Entries that no longer spill are printed as candidates for pruning only when this run actually scanned their arch, so a local `--arch sm_89` audit does not claim fifteen `sm_120`/`sm_120a` entries were resolved; the rest are listed as "not covered by this run".
+- `--json` reports `baseline`, `baselined_count`, `new_hot_spill_count`, `regression_count`, and `baseline_stale`, and each row keeps its `baselined` flag. The file itself is filled from that report: run the gate with `--json` on the CUDA 12.8 runner, take the rows from `spills`, and drop the ones that are already at their ceiling into `entries` with `arch`, `source`, `name`, `mangled_stem`, `stl`, `ldl`, `stack`, `local`, `regs`, and `max_regs`.
+- Removing an entry is the ratchet's other half: fix a kernel, delete its row, and the next run has one fewer thing it is allowed to spill.
 
 ### Triage order for a failing row
 
