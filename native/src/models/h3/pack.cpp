@@ -1163,7 +1163,7 @@ void check_render_compat(const Geometry& g, const WindowPlan& wplan, const Rende
   }
   if (!wplan.is_windowed()) return;
   if (c.stop_after_step > 0)
-    fail("sampler: render_windowed does not support --stop-after-step; increase --window-frames");
+    fail("sampler: render_windowed does not support --stop-after-step; pass --window-frames 0");
   if (c.has_dwd_adapter)
     fail("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
   if (c.cfg_scale > 1.0f)

@@ -1207,7 +1207,7 @@ Result render_windowed(Model& model, const Request& base, std::span<const Contex
   if (!base.dwd_adapter.empty())
     throw std::runtime_error("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
   if (base.stop_after_step > 0)
-    throw std::runtime_error("sampler: render_windowed does not support --stop-after-step; increase --window-frames");
+    throw std::runtime_error("sampler: render_windowed does not support --stop-after-step; pass --window-frames 0");
   const int steps = int(base.sigmas.size()) - 1;
   if (steps < 1) throw std::runtime_error("sampler: render_windowed needs at least 2 sigmas");
 

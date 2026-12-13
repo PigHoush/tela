@@ -266,6 +266,8 @@ void test_render_compat_matrix() {
   const Case cases[] = {
       {"windowed + dwd", &g_t2v, &win, {.has_dwd_adapter = true, .audio_mode = AM::generate}, "--dwd-adapter"},
       {"windowed + cfg>1", &g_t2v, &win, {.cfg_scale = 2.f, .audio_mode = AM::generate}, "--cfg"},
+      {"windowed + stop-after-step", &g_t2v, &win, {.audio_mode = AM::generate, .stop_after_step = 6}, "pass --window-frames 0"},
+      {"stop-after-step single-pass ok", &g_t2v, &single, {.audio_mode = AM::generate, .stop_after_step = 6}, ""},
       {"windowed + kf-until + kf", &g_kf, &win, {.keyframe_until = 0.8f, .audio_mode = AM::generate}, "--keyframe-until"},
       {"windowed + kf-until no kf", &g_t2v, &win, {.keyframe_until = 0.8f, .audio_mode = AM::generate}, ""},
       {"windowed + guide + codec", &g_guide_aud, &win, {.ref_tokens_mode = RT::codec, .audio_mode = AM::forced}, "--ref-tokens"},
