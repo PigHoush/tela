@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Law 4 Zero-Spill Gate (cuobjdump --dump-resource-usage + --dump-sass)."""
+"""Law 4 Zero-Spill Gate (cuobjdump --dump-resource-usage + --dump-sass).
+
+A spill means a value moved through local memory, so the gate keys on `STL`/`LDL` (plus static
+`LOCAL` bytes). A non-zero `STACK` that no SASS instruction ever touches is a ptxas reservation —
+it is reported in its own section instead of being counted as a spill.
+"""
 
 from __future__ import annotations
 
@@ -159,14 +164,33 @@ def is_cold_allowlisted(low: str) -> bool:
 
 
 def has_spill(r: dict) -> bool:
-    return (r["stack"] | r["local"] | r["stl"] | r["ldl"]) > 0
+    """True only when a value actually moves through local memory.
+
+    `STACK` alone is ptxas' *reservation*, not traffic: on sm_120 the compiler splits
+    `vae::prepare_qkv_dec_quant_kernel<true>` into an out-of-line block, allocates an 8 B ABI frame
+    for it (`IADD3 R1, R1, -0x8` on the stack pointer, then `R2UR UR4, R1`) and never writes to it —
+    the whole object holds 0 STL and 0 LDL. Counting such a reservation as a register spill is a
+    false positive that no kernel edit can remove; the same kernel is `STACK:0` on sm_86.
+
+    When `--dump-sass` failed, `stl`/`ldl` are unknown rather than zero, so the reservation is
+    still treated as a spill: a missing dump must never be read as proof of an unused frame.
+    """
+    if r.get("sass_unknown"):
+        return (r["stack"] | r["local"]) > 0
+    return (r["local"] | r["stl"] | r["ldl"]) > 0
+
+
+def has_frame(r: dict) -> bool:
+    """A reserved ABI stack slice with no local-memory traffic and no static LOCAL bytes."""
+    return r["stack"] > 0 and not has_spill(r)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Law 4 zero-spill gate (cuobjdump resource usage + SASS STL/LDL).")
     ap.add_argument("paths", nargs="+", help=".cu.o files, binaries, or build directories to scan")
     ap.add_argument("--strict-hot", action="store_true", help="Exit 1 if any hot kernel spills")
-    ap.add_argument("--strict-all", action="store_true", help="Exit 1 if any kernel (including cold) spills")
+    ap.add_argument("--strict-all", action="store_true",
+                    help="Exit 1 if any kernel (including cold) spills, or reserves an unused stack frame")
     ap.add_argument("--allow-unparsed", action="store_true", help="With --strict-*, do not fail when cuobjdump cannot inspect a target")
     ap.add_argument("--include-tests", action="store_true", help="Include test_*.cu.o when scanning build directories")
     ap.add_argument("--arch", action="append", default=[], help="Filter to specific arch (e.g. sm_89); repeatable")
@@ -187,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         inspected = list(ex.map(lambda t: inspect_file(cuobjdump, t, base), targets))
     raw = [row for rows, _rel, _err in inspected for row in rows]
     uninspected = [(rel, err) for rows, rel, err in inspected if err]
+    uninspected_files = {rel for rel, _err in uninspected}
     empty_targets = [rel for rows, rel, err in inspected if not err and not rows]
 
     demangled, arches_want, filt = demangle_batch([r[2] for r in raw]), set(args.arch), args.filter.lower()
@@ -202,12 +227,13 @@ def main(argv: list[str] | None = None) -> int:
         records.append({
             "file": rel, "arch": arch, "mangled": mangled, "name": short,
             "regs": regs, "smem": smem, "stack": stack, "local": local, "stl": stl, "ldl": ldl,
-            "hot": not allow, "allowlisted": allow,
+            "hot": not allow, "allowlisted": allow, "sass_unknown": rel in uninspected_files,
         })
 
     records.sort(key=lambda r: (-(r["stack"] + r["local"]), -(r["stl"] + r["ldl"]), r["arch"], r["name"]))
     spilling = [r for r in records if has_spill(r)]
     hot_spills = [r for r in spilling if r["hot"]]
+    frames = [r for r in records if has_frame(r)]
     arches = sorted({r["arch"] for r in records})
 
     print(f"## Law 4 Zero-Spill Audit (`cuobjdump`) — {len(targets)} target(s), {len(records)} kernel-arch entries ({', '.join(arches) or 'none'})\n")
@@ -216,15 +242,28 @@ def main(argv: list[str] | None = None) -> int:
         print("| Status | Arch | Kernel | File | REGS | SMEM (B) | STACK (B) | LOCAL (B) | STL | LDL |")
         print("|---|---|---|---|---:|---:|---:|---:|---:|---:|")
         for r in shown:
-            st = "PASS" if not has_spill(r) else ("FAIL(hot)" if r["hot"] else "ALLOWLIST(cold)")
+            if has_spill(r):
+                st = "FAIL(hot)" if r["hot"] else "ALLOWLIST(cold)"
+            else:
+                st = "PASS(frame)" if r["stack"] else "PASS"
             print(f"| {st} | `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | {r['smem']} | **{r['stack']}** | **{r['local']}** | **{r['stl']}** | **{r['ldl']}** |")
         print("")
     else:
         if uninspected:
             print(f"No spills in the inspected kernels, but **{len(uninspected)}** target(s) could not be fully inspected.\n")
+        elif frames:
+            print(f"No kernel moves a value through local memory; **{len(frames)}** reserves an unused stack frame (listed below).\n")
         else:
             print("All inspected kernels compiled with `STACK:0 LOCAL:0 0 STL/LDL`.\n")
-    print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), **{len(records)}** total kernel-arch entries checked.")
+    if frames and not args.all:
+        print(f"### Reserved stack frames — `0` STL and `0` LDL, so no value was ever spilled ({len(frames)})\n")
+        print("| Arch | Kernel | File | REGS | STACK (B) |")
+        print("|---|---|---|---:|---:|")
+        for r in frames:
+            print(f"| `{r['arch']}` | `{r['name']}` | `{r['file']}` | {r['regs']} | **{r['stack']}** |")
+        print("")
+    print(f"Summary: **{len(hot_spills)}** hot spill(s), **{len(spilling) - len(hot_spills)}** allowlisted cold spill(s), "
+          f"**{len(frames)}** reserved stack frame(s) without local traffic, **{len(records)}** total kernel-arch entries checked.")
     if uninspected:
         print(f"\n**{len(uninspected)} target(s) could not be inspected** — this gate cannot vouch for them:")
         for rel, err in uninspected:
@@ -238,15 +277,17 @@ def main(argv: list[str] | None = None) -> int:
         out_p.write_text(json.dumps({
             "targets": len(targets), "arches": arches, "total_entries": len(records),
             "hot_spill_count": len(hot_spills), "cold_spill_count": len(spilling) - len(hot_spills),
+            "frame_count": len(frames),
             "uninspected": [{"file": rel, "error": err} for rel, err in uninspected],
             "empty_targets": empty_targets,
-            "spills": spilling, "all": records if args.all else None,
+            "spills": spilling, "frames": frames, "all": records if args.all else None,
         }, indent=2) + "\n", encoding="utf-8")
 
     strict = args.strict_all or args.strict_hot
     if uninspected and strict and not args.allow_unparsed:
         return 1
-    return 1 if (args.strict_all and spilling) or (args.strict_hot and hot_spills) else 0
+    # `--strict-all` keeps its old reach: it also rejects a frame that was reserved but never used.
+    return 1 if (args.strict_all and (spilling or frames)) or (args.strict_hot and hot_spills) else 0
 
 
 if __name__ == "__main__":

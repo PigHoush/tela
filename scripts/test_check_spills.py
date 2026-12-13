@@ -18,8 +18,20 @@ import check_spills as gate
 
 RES_CLEAN = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:0 SHARED:1024 LOCAL:0")
 RES_SPILL = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:24 SHARED:1024 LOCAL:0")
+# A reserved ABI frame with zero local traffic: ptxas allocates `IADD3 R1, R1, -0x8` for an out-of-line
+# block and never stores anything, so this must not be reported as a register spill.
+RES_FRAME = ("arch = sm_89", "Function _Z6kernelPf:", "  REG:40 STACK:8 SHARED:1024 LOCAL:0")
 SASS_CLEAN = ("arch = sm_89", "Function : _Z6kernelPf",
               "        /*0000*/       MOV R1, c[0x0][0x28] ;")
+SASS_FRAME = ("arch = sm_89", "Function : _Z6kernelPf",
+              "        /*0000*/       LDC R1, c[0x0][0x37c] ;",
+              "        /*0060*/       IADD3 R1, PT, PT, R1, -0x8, RZ ;",
+              "        /*02a0*/       R2UR UR4, R1 ;",
+              "        /*0070*/       CALL.REL.NOINC 0xc0 ;")
+SASS_SPILL = ("arch = sm_89", "Function : _Z6kernelPf",
+              "        /*0000*/       MOV R1, c[0x0][0x28] ;",
+              "        /*fff0*/       STL [R1+0x8], R44 ;",
+              "        /*ffe0*/       LDL R16, [R1+0x8] ;")
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,12 @@ class Case:
 CASES = (
     Case("clean-strict-all", "clean", ("--strict-all",), 0, ("All inspected kernels compiled",)),
     Case("spill-strict-hot", "spill", ("--strict-hot",), 1, ("FAIL(hot)", "**24**")),
+    # A reserved frame is not a spill: --strict-hot must stay green, but the row keeps being reported.
+    Case("frame-strict-hot", "frame", ("--strict-hot",), 0,
+         ("No kernel moves a value through local memory", "reserved stack frame(s) without local traffic")),
+    # --strict-all keeps its previous reach and still rejects the unused frame.
+    Case("frame-strict-all", "frame", ("--strict-all",), 1,
+         ("Reserved stack frames", "reserved stack frame(s) without local traffic")),
     Case("unparsed-strict-all", "fail", ("--strict-all",), 1, ("could not be inspected", "rc=1")),
     Case("unparsed-strict-hot", "fail", ("--strict-hot",), 1, ("could not be inspected", "rc=1")),
     Case("unparsed-opt-out", "fail", ("--strict-all", "--allow-unparsed"), 0, ("could not be inspected",)),
@@ -104,7 +122,9 @@ def main() -> int:
         work = Path(tmp)
         stubs = {
             "clean": write_stub(work, "clean", RES_CLEAN, SASS_CLEAN),
-            "spill": write_stub(work, "spill", RES_SPILL, SASS_CLEAN),
+            "spill": write_stub(work, "spill", RES_SPILL, SASS_SPILL),
+            # reserved ABI frame, zero local traffic: a false positive under the old stack-only rule
+            "frame": write_stub(work, "frame", RES_FRAME, SASS_FRAME),
             # both dumps fail: nothing inspectable at all
             "fail": write_stub(work, "fail", (), (), res_rc=1, sass_rc=1),
             # --dump-resource-usage exits 1 but still prints a clean row to stdout
@@ -180,6 +200,17 @@ def main() -> int:
               and not gate.is_cold_allowlisted("_ZN4tela5embed4copyEPf")
               and not gate.is_cold_allowlisted("_ZN4tela6linear4int413gemm_swiglu_quant128_kernel"))
         print(f"{'PASS' if ok else 'FAIL'} allowlist-mangled-fallback")
+        if not ok:
+            failures += 1
+
+        # A reserved frame is not a spill; an unreadable SASS dump must not be read as an unused frame.
+        checks += 1
+        ok = (not gate.has_spill({"stack": 8, "local": 0, "stl": 0, "ldl": 0})
+              and gate.has_frame({"stack": 8, "local": 0, "stl": 0, "ldl": 0})
+              and gate.has_spill({"stack": 0, "local": 0, "stl": 1, "ldl": 0})
+              and gate.has_spill({"stack": 0, "local": 16, "stl": 0, "ldl": 0})
+              and gate.has_spill({"stack": 8, "local": 0, "stl": 0, "ldl": 0, "sass_unknown": True}))
+        print(f"{'PASS' if ok else 'FAIL'} spill-vs-frame-semantics")
         if not ok:
             failures += 1
 
