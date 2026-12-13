@@ -503,6 +503,9 @@ tela render --checkpoint minimax_h3_fl2va_pruned_int8_convrot.safetensors \
 #   off | none      disable
 # Split mode cannot be combined with --denoise < 1.0, --dwd-adapter, --remake, --audio START-END,
 # --stop-after-step or --resume-step.
+# Split mode stops stage 1 at S1 and cannot be combined with --window-frames > 0
+# (refine and upscale-only do window, and windowed clips also need --cfg 1.0).
+#   windowed 960x544 (--window-frames 209 --window-overlap 39): DiT 94.2 s, total 111.5 s, peak_mib 23469
 # Cost (RTX 4080 SUPER, INT8 base, 8 steps, 362 frames, 32 kHz audio):
 #   960x544 only ............. DiT 97.9 s, decode 13.5 s, peak_mib 23735
 #   960x544 -> 1920x1088 :6+2  DiT 259.3 s + 4.8 s lift, decode 39.1 s, peak_mib 31278
