@@ -925,7 +925,7 @@ PackedWindow pack_single_window(const PreparedInputs& p, const Encoded& e, std::
     if (is_windowed && (!pg.keep.empty() || pg.pcrg.active)) {
       const int kept = pg.pcrg.active ? (count_kept(win_pk) + count_kept(win_pc)) : count_kept(win_keep);
       if (kept == 0 || (first_sparse_kept[gi] >= 0 && first_sparse_kept[gi] != kept))
-        fail("pack_windows: non-uniform sparse guide dropping is not supported with windowed MultiDiffusion; pass --ref-tokens full or increase --window-frames");
+        fail("pack_windows: non-uniform sparse guide dropping is not supported with windowed MultiDiffusion; pass --ref-tokens full or set --window-frames 0");
       first_sparse_kept[gi] = kept;
     }
     auto [ra_len, ra_rows] = slice_ref_audio(pg.ref_audio_t, pg.ref_audio_rows);
@@ -1165,13 +1165,13 @@ void check_render_compat(const Geometry& g, const WindowPlan& wplan, const Rende
   if (c.stop_after_step > 0)
     fail("sampler: render_windowed does not support --stop-after-step; pass --window-frames 0");
   if (c.has_dwd_adapter)
-    fail("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
+    fail("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or pass --window-frames 0");
   if (c.cfg_scale > 1.0f)
-    fail("pack_windows: CFG (--cfg > 1.0) is not supported with windowed MultiDiffusion; use --cfg 1.0 or increase --window-frames");
+    fail("pack_windows: CFG (--cfg > 1.0) is not supported with windowed MultiDiffusion; use --cfg 1.0 or pass --window-frames 0");
   if (c.keyframe_until > 0.f && g.has_keyframes())
-    fail("pack_windows: --keyframe-until > 0 with keyframes is not supported with windowed MultiDiffusion; set --keyframe-until 0 or increase --window-frames");
+    fail("pack_windows: --keyframe-until > 0 with keyframes is not supported with windowed MultiDiffusion; set --keyframe-until 0 or pass --window-frames 0");
   if (g.has_any_vae_guide() && (c.ref_tokens_mode != RefTokensMode::full || c.has_ref_mask))
-    fail("windowed MultiDiffusion does not support --ref-tokens codec/pcrg or --ref-mask; pass --ref-tokens full or increase --window-frames");
+    fail("windowed MultiDiffusion does not support --ref-tokens codec/pcrg or --ref-mask; pass --ref-tokens full or set --window-frames 0");
   if (model::history_count(c.sampler) > 0) {
     const int steps = std::max(1, c.steps);
     const WindowSchedule ws = resolve_window_schedule(c.window_blend, steps, g.has_any_vae_guide());
@@ -1187,9 +1187,9 @@ WindowPackContext pack_windows(const Encoded& e, const tela_inputs& inputs, cons
   const PreparedInputs p = prepare_inputs(e, inputs, settings, "pack_windows");
   if (plan.windows.empty()) fail("pack_windows: empty window plan");
   if (plan.is_windowed() && inputs.cfg_scale > 1.0f)
-    fail("pack_windows: CFG (--cfg > 1.0) is not supported with windowed MultiDiffusion; use --cfg 1.0 or increase --window-frames");
+    fail("pack_windows: CFG (--cfg > 1.0) is not supported with windowed MultiDiffusion; use --cfg 1.0 or pass --window-frames 0");
   if (plan.is_windowed() && settings.keyframe_until > 0.f && !e.keyframes.empty())
-    fail("pack_windows: --keyframe-until > 0 with keyframes is not supported with windowed MultiDiffusion; set --keyframe-until 0 or increase --window-frames");
+    fail("pack_windows: --keyframe-until > 0 with keyframes is not supported with windowed MultiDiffusion; set --keyframe-until 0 or pass --window-frames 0");
   if (!window_prompts.empty() && window_prompts.size() != plan.windows.size())
     fail("pack_windows: window_prompts size must match plan.windows size");
 

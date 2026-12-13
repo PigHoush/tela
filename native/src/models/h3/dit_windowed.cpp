@@ -1203,9 +1203,9 @@ Result render_windowed(Model& model, const Request& base, std::span<const Contex
   if (!base.control_latent.empty())
     throw std::runtime_error("sampler: render_windowed does not support --controlnet yet; use --window-frames 0 or lower --frames/--size");
   if (base.cfg_scale > 1.0f)
-    throw std::runtime_error("sampler: render_windowed does not support CFG (--cfg > 1.0); use --cfg 1.0 or increase --window-frames");
+    throw std::runtime_error("sampler: render_windowed does not support CFG (--cfg > 1.0); use --cfg 1.0 or pass --window-frames 0");
   if (!base.dwd_adapter.empty())
-    throw std::runtime_error("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
+    throw std::runtime_error("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or pass --window-frames 0");
   if (base.stop_after_step > 0)
     throw std::runtime_error("sampler: render_windowed does not support --stop-after-step; pass --window-frames 0");
   const int steps = int(base.sigmas.size()) - 1;
