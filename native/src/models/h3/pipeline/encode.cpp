@@ -368,6 +368,9 @@ void encode_guide_clips(const model::Options& opts, model::Model& model, engine:
       std::fprintf(stderr, "tela: warning: extend: rescaling %s from %dx%d to %dx%d\n",
                    parse::utf8_from_path(spec.path.filename()).c_str(), clip.width, clip.height, g.width, g.height);
     const int snapped = engine::snap_guide_frames(raw_frames);
+    if (snapped != raw_frames)
+      std::fprintf(stderr, "tela: warning: extend: snapping %s from %d to %d frames (1 or 5+17k VAE grid)\n",
+                   parse::utf8_from_path(spec.path.filename()).c_str(), raw_frames, snapped);
     const int resolved = engine::resolve_guide_frame_index(spec.frame_index, g.frames, snapped);
     const engine::AudioMode eff_audio =
         model.weights.has_audio ? s.eff_pack.audio_mode : engine::AudioMode::none;
