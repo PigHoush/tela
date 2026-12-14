@@ -31,6 +31,13 @@ struct Clip {
   int audio_rate = 0;
 };
 
+struct ClipProbe {
+  int width = 0, height = 0;
+  double fps = 0;
+  bool has_audio = false;
+  int audio_rate = 0;
+};
+
 struct Picture {
   std::vector<std::uint8_t> rgb;
   int width = 0;
@@ -65,6 +72,8 @@ void validate_video_encode(const VideoEncodeOptions& opt);
 int default_video_crf();
 
 Clip read_clip(const std::filesystem::path& video, int max_frames = 0, double target_fps = 24.0);
+// Stream metadata only (ffprobe): lets callers inherit a clip's geometry without decoding it.
+ClipProbe probe_clip(const std::filesystem::path& file);
 Picture read_picture(const std::filesystem::path& image);
 Pcm read_pcm(const std::filesystem::path& file);
 ControlFrames fit_control_frames(const std::uint8_t* src_rgb, int src_frames, int src_w, int src_h,

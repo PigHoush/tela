@@ -156,14 +156,7 @@ std::vector<std::uint8_t> read_rgb(const fs::path& file, int width, int height, 
   return rgb;
 }
 
-struct ClipProbe {
-  int width = 0, height = 0;
-  double fps = 0;
-  bool has_audio = false;
-  int audio_rate = 0;
-};
-
-ClipProbe probe_clip(const fs::path& file) {
+ClipProbe probe_clip_stream(const fs::path& file) {
   if (!fs::exists(file)) fail("no such file " + file.string());
   const auto raw = capture({require_media_tool("ffprobe", "probing " + parse::utf8_from_path(file)), "-v", "error", "-show_entries",
                             "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate", "-of",
@@ -596,7 +589,7 @@ void check_file(const fs::path& file, const char* what) {
 
 Clip read_clip(const fs::path& video, int max_frames, double target_fps) {
   if (!std::isfinite(target_fps) || target_fps < 0.0) fail("target_fps must be finite and non-negative");
-  const ClipProbe info = probe_clip(video);
+  const ClipProbe info = probe_clip_stream(video);
   const bool keep_native_fps = (target_fps == 0.0);
   const double eff_fps = keep_native_fps ? info.fps : target_fps;
   Clip clip;
@@ -974,5 +967,7 @@ std::string require_media_tool(std::string_view name, std::string_view purpose) 
   if (env_name != nullptr) hint += std::string(", or set ") + env_name;
   fail(std::string(name) + " was not found (needed for " + std::string(purpose) + "): " + hint);
 }
+
+ClipProbe probe_clip(const fs::path& file) { return probe_clip_stream(file); }
 
 }

@@ -429,6 +429,8 @@ tela render --window-frames 124 --window-overlap 22 --window-blend warmup:4:5 --
 
 # 9b. Seamless Multi-Frame Video+Audio Continuation (--extend)
 # Defaults to locked mask-bridge at frame 0 with audio; optional :<frames>, :at=<idx>, :no-audio, :soft (--extend off clears).
+# An omitted --size/--megapixels inherits the clip's own geometry (32-px snapped) instead of rescaling the locked span;
+# an explicit --size/--megapixels still wins and warns with `tela: warning: extend: rescaling <file> from WxH to WxH`.
 tela render \
   --checkpoint minimax_h3_fl2va_pruned_int8_convrot.safetensors \
   --quant dit=int8 --quant text=int8 --quant vae-video-dec=int8 --spark on \
@@ -1050,7 +1052,7 @@ python3 tools/calibrate_plato_key.py \
 | `--remake <on\|off>` | `off` (`on` in `--preset viggle-remake`) | Enable [Viggle Remake](https://huggingface.co/Viggle/Viggle-Remake) pipeline (text-only 2 fps Qwen3-VL conditioning, 1:1 cover-cropped guide unless `:Xmp` is specified on `--ref`, `[guide, sheets]` ref order, held clean target audio); requires explicit `--checkpoint` |
 | `--pins <csv>` | empty | Pin each `--ref` image as a keyframe at the given output frame indices (e.g. `0` or `12,184`); one entry per `--ref` image, where `none` (also `off`, `-`, `x`) leaves that image a plain character sheet (e.g. `--pins none,0` pins only the second); combines with `--first-frame`/`--last-frame` when frame indices do not collide |
 | `--keyframe-until <float>` | `0.0` (`0.9` in `--preset viggle-remake`) | Drop pinned keyframes on steps where `sigma < keyframe-until` (`0.0` keeps keyframes for all steps; `0.9` keeps steps 0..3 and releases steps 4..5) |
-| `--extend <spec>` | — | Repeatable video + audio continuation anchor: `<path>[:<frames>][:at=<idx>][:no-audio][:soft]` (default locks the clip's video + audio at frame `0` on `5+17k` / `39+51k` boundaries; `:at=<idx>` sets frame offset, negative counts from end; `:no-audio` skips clip audio; `:soft` uses soft conditioning for arbitrary frame counts or `--latent-upscaler`; `off`/`none` clears) |
+| `--extend <spec>` | — | Repeatable video + audio continuation anchor: `<path>[:<frames>][:at=<idx>][:no-audio][:soft]` (default locks the clip's video + audio at frame `0` on `5+17k` / `39+51k` boundaries; `:at=<idx>` sets frame offset, negative counts from end; `:no-audio` skips clip audio; `:soft` uses soft conditioning for arbitrary frame counts or `--latent-upscaler`; `off`/`none` clears; an omitted `--size`/`--megapixels` inherits the clip's geometry) |
 | `--prompt <text\|@file>` | required | Positive prompt string or `@path/to/prompt.txt` |
 | `--prompt-neg <text\|@file>` | empty | Negative prompt, used when `--cfg > 1.0` |
 | `-o <path>` | auto in `$TELA_OUTPUT_DIR` | Output `.mp4`, `.png`, `.jpg`, `.webp`, or directory |

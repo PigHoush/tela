@@ -506,6 +506,49 @@ int main() {
                        "first_frame combines cleanly with K > 1 guides");
         std::printf("multi-video geometry: 3 mixed-res guides, K=1 parity, and guardrails ok\n");
       }
+
+      {
+        // --extend with an omitted --size/--megapixels adopts the clip canvas instead of rescaling it into 0.92mp.
+        engine::PackSettings s;
+        s.megapixels = 0.92;
+        s.extend_width = 960, s.extend_height = 544;
+        tela_inputs in{};
+        in.frames = 90;
+        check::require(engine::extend_geometry_is_inherited(s), "extend geometry is inherited without an explicit canvas");
+        const engine::Geometry g = engine::geometry(in, s);
+        check::require(g.width == 960 && g.height == 544 && g.frames == 90,
+                       "extend inherits a 32-aligned clip canvas (960x544) instead of 0.92mp");
+        check::require(g.guides.empty() && g.video_t == 27, "inherited canvas keeps the extend path single-canvas");
+
+        engine::PackSettings odd = s;
+        odd.extend_width = 1300, odd.extend_height = 730;
+        const engine::Geometry g_odd = engine::geometry(in, odd);
+        check::require(g_odd.width == 1312 && g_odd.height == 736,
+                       "inherited clip geometry snaps to the 32-px canvas grid (1300x730 -> 1312x736)");
+
+        engine::PackSettings explicit_mp = s;
+        explicit_mp.has_explicit_megapixels = true;
+        check::require(!engine::extend_geometry_is_inherited(explicit_mp), "explicit --megapixels disables inheritance");
+        const engine::Geometry g_mp = engine::geometry(in, explicit_mp);
+        check::require(g_mp.width == 1312 && g_mp.height == 736 && g_mp.width != 960,
+                       "explicit --megapixels keeps the default 0.92mp 16:9 canvas");
+
+        tela_inputs sized = in;
+        sized.width = 768, sized.height = 1024;
+        const engine::Geometry g_size = engine::geometry(sized, s);
+        check::require(g_size.width == 768 && g_size.height == 1024,
+                       "explicit --size still wins over the inherited clip geometry");
+
+        tela_inputs single = in;
+        single.frames = 1;
+        const engine::Geometry g_single = engine::geometry(single, s);
+        check::require(g_single.width == g_single.height && g_single.width != 960,
+                       "single-frame output ignores the extend clip geometry and keeps the default square canvas");
+
+        engine::PackSettings no_clip;
+        check::require(!engine::extend_geometry_is_inherited(no_clip), "no extend clip leaves the default 0.92mp canvas");
+        std::printf("extend geometry inheritance: clip canvas adopted, 32-px snapped, explicit size/mp still win\n");
+      }
     }
   });
 }

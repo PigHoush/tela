@@ -364,6 +364,9 @@ void encode_guide_clips(const model::Options& opts, model::Model& model, engine:
     const engine::Clip clip = engine::read_clip(spec.path, spec.max_frames, 24.0);
     if (clip.count <= 0) throw std::runtime_error("extend: video has no frames");
     const int raw_frames = spec.max_frames > 0 ? std::min(clip.count, spec.max_frames) : clip.count;
+    if (clip.width != g.width || clip.height != g.height)
+      std::fprintf(stderr, "tela: warning: extend: rescaling %s from %dx%d to %dx%d\n",
+                   parse::utf8_from_path(spec.path.filename()).c_str(), clip.width, clip.height, g.width, g.height);
     const int snapped = engine::snap_guide_frames(raw_frames);
     const int resolved = engine::resolve_guide_frame_index(spec.frame_index, g.frames, snapped);
     const engine::AudioMode eff_audio =
@@ -585,8 +588,16 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
     }
   }
   for (const engine::GuideClipSpec& gc : opts.guide_clips) engine::check_file(gc.path, "extend");
+  if (!opts.guide_clips.empty()) {
+    // --extend seeds the canvas from the first clip unless --size/--megapixels/--canvas ask for one.
+    const engine::ClipProbe probe = engine::probe_clip(opts.guide_clips.front().path);
+    s.eff_pack.extend_width = probe.width, s.eff_pack.extend_height = probe.height;
+  }
   engine::inpaint::CanvasMedia cm;
   prepare_canvas(opts, s.eff_pack, s.eff, s.canvas, cm);
+  if (engine::extend_geometry_is_inherited(s.eff_pack) && !s.eff.width && !s.eff.height)
+    log("extend", std::format("geometry source={}x{} (pass --size to override)", s.eff_pack.extend_width,
+                              s.eff_pack.extend_height));
   if (s.canvas.active &&
       std::any_of(opts.guide_clips.begin(), opts.guide_clips.end(),
                   [](const engine::GuideClipSpec& gc) { return gc.mode == engine::AnchorMode::mask; }))

@@ -608,6 +608,7 @@ void apply_h3_pair(Options& options, std::string_view pair, ParseState& state) {
       if (!state.in_auto_preset) options.has_explicit_knots = true;
     } else if (norm == "megapixels") {
       options.pack.megapixels = options.megapixels;
+      options.pack.has_explicit_megapixels = options.has_explicit_megapixels;
     } else if (norm == "prompt-refs") {
       options.pack.prompt_refs = options.prompt_refs;
     }
