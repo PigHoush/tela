@@ -27,7 +27,7 @@ std::string fixture() {
       "description": "fixture",
       "license": {"name": "MIT", "url": "https://example.com/license"},
       "components": [
-        {"name": "dit", "default": "int8", "variants": [
+        {"name": "dit", "default": "int8", "auto": {"ada": "int4"}, "variants": [
           {"format": "int8", "repo": "org/repo", "path": "dit/int8.safetensors",
            "dest": "diffusion_models/int8.safetensors", "sha256": "SHA8", "bytes": 1024},
           {"format": "int4", "repo": "org/repo", "path": "dit/int4.safetensors",
@@ -78,6 +78,23 @@ void parse_ok() {
   require(no_recipe.find("known: test") != std::string::npos, "unknown recipe lists names");
 }
 
+void pack_resolution() {
+  const std::vector<Recipe> recipes = cli::pull::parse_recipes(with_hashes());
+  const Recipe& recipe = cli::pull::find_recipe(recipes, "test");
+  const Component& dit = recipe.components[0];
+  require(dit.auto_pack.size() == 1 && dit.auto_pack[0].arch == "ada", "auto pack parsed");
+  require(cli::pull::resolve_format(dit, "", "ada") == "int4", "ada takes the pack");
+  require(cli::pull::resolve_format(dit, "", "ampere") == "int8", "unlisted arch keeps the default");
+  require(cli::pull::resolve_format(dit, "", "") == "int8", "no device keeps the default");
+  require(cli::pull::resolve_format(dit, "int8", "ada") == "int8", "--quant wins over the pack");
+  require(cli::pull::select(recipe, dit, cli::pull::resolve_format(dit, "", "ada")).variant->dest ==
+              "diffusion_models/int4.safetensors",
+          "pack reaches a variant");
+  require(cli::pull::arch_name(89) == "ada" && cli::pull::arch_name(86) == "ampere", "arch classes");
+  require(cli::pull::arch_name(120) == "blackwell" && cli::pull::arch_name(75) == "turing", "arch classes 2");
+  require(cli::pull::arch_name(90).empty(), "hopper keeps the default");
+}
+
 void parse_rejects() {
   require(error_of([] { cli::pull::parse_recipes("{oops}"); }).find("not valid JSON") != std::string::npos, "bad json");
   require(error_of([] { cli::pull::parse_recipes("{}"); }).find("recipes") != std::string::npos, "no recipes map");
@@ -105,6 +122,16 @@ void parse_rejects() {
   std::string zero = with_hashes();
   zero = replaced(zero, "\"bytes\": 512", "\"bytes\": 0");
   require(error_of([&] { cli::pull::parse_recipes(zero); }).find("positive integer") != std::string::npos, "bytes");
+
+  std::string bad_pack = with_hashes();
+  bad_pack = replaced(bad_pack, "\"ada\": \"int4\"", "\"ada\": \"int2\"");
+  require(error_of([&] { cli::pull::parse_recipes(bad_pack); }).find("not a variant") != std::string::npos,
+          "pack format");
+
+  std::string bad_arch = with_hashes();
+  bad_arch = replaced(bad_arch, "\"ada\": \"int4\"", "\"hopper\": \"int4\"");
+  require(error_of([&] { cli::pull::parse_recipes(bad_arch); }).find("unknown architecture") != std::string::npos,
+          "pack arch");
 
   std::string win_sep = with_hashes();
   win_sep = replaced(win_sep, "\"dest\": \"diffusion_models/int4.safetensors\"",
@@ -153,9 +180,13 @@ void offline_refuses() {
   const fs::path models = dir / "models";
   fs::create_directories(models);
   require(cli::pull::run({"--list"}) == 0, "list exits 0");
-  const std::string refused = error_of([&] { cli::pull::run({"--offline", "test", "--models", models.string()}); });
+  const std::string refused =
+      error_of([&] { cli::pull::run({"--offline", "test", "--gpu", "off", "--models", models.string()}); });
   require(refused.find("--offline") != std::string::npos, "offline refusal: " + refused);
   require(refused.find("51.53 GB") == std::string::npos, "offline message carries the shortfall");
+  const std::string packed =
+      error_of([&] { cli::pull::run({"--offline", "test", "--gpu", "sm_89", "--models", models.string()}); });
+  require(packed.find("--offline") != std::string::npos, "forced arch reaches the same gate: " + packed);
   os::unset_env("TELA_RECIPES");
   fs::remove_all(dir);
 }
@@ -165,6 +196,7 @@ void offline_refuses() {
 int main() {
   try {
     parse_ok();
+    pack_resolution();
     parse_rejects();
     dest_safety();
     digest_and_sizes();

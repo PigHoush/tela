@@ -755,7 +755,7 @@ huggingface-cli download ostris/ostris_h3_image_vae \
   --local-dir "$TELA_MODELS/vae"
 ```
 
-Prefer one command? `tela pull --list` prints the recipes pinned in `presets/recipes.json` (upstream repo, dest, sha256, byte count, license) and `tela pull ref2va --yes` fetches that stack into `$TELA_MODELS`, gating every file on its LFS sha256 `.part`-then-atomic-rename; `--quant dit=w4a8` swaps a component's variant, `--offline` re-verifies installed weights without touching the network.
+Prefer one command? `tela pull --list` prints the recipes pinned in `presets/recipes.json` (upstream repo, dest, sha256, byte count, license) and `tela pull ref2va --yes` fetches that stack into `$TELA_MODELS`, gating every file on its LFS sha256 `.part`-then-atomic-rename; `--quant dit=w4a8` swaps a component's variant, `--gpu auto` fetches the per-architecture pack that matches the local card (`--gpu off` or `--gpu sm_<n>` for the recipe default or a remote box), `--offline` re-verifies installed weights without touching the network.
 
 ### 3. Run via CLI or OpenAI-Compatible Server
 

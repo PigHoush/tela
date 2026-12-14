@@ -12,6 +12,10 @@
         {
           "name": "dit",
           "default": "int8",
+          "auto": {
+            "ada": "w4a8",
+            "ampere": "w4a8"
+          },
           "variants": [
             {
               "format": "int8",
@@ -42,6 +46,10 @@
         {
           "name": "text",
           "default": "int8",
+          "auto": {
+            "ada": "int4",
+            "ampere": "int4"
+          },
           "variants": [
             {
               "format": "int8",
