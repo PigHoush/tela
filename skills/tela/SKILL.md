@@ -32,7 +32,7 @@ Always read **both** your model's prompting guide (`models/<model>.md`) and its 
 
 ## Quick CLI overview
 
-Five subcommands:
+Six subcommands:
 
 - `tela render [flags]` — generate a still, video, batch (`--guides list.txt`), or storyboard (`--shots @board.json`).
 - `tela refmod --ref <path>[:size] ... -o <name|path>` — pre-encode references into reusable `.safetensors` latents.

@@ -73,7 +73,7 @@ std::string curl_quote(std::string_view s) {
   return out + "\"";
 }
 
-std::string build_curl_config(std::string_view url, ParsedUrl::Host host) {
+std::string curl_config(std::string_view url, ParsedUrl::Host host) {
   std::string raw = host == ParsedUrl::Host::huggingface ? os::env_var("HF_TOKEN") : os::env_var("CIVITAI_TOKEN");
   if (host == ParsedUrl::Host::huggingface && raw.empty()) raw = os::env_var("HUGGING_FACE_HUB_TOKEN");
   const std::string_view tok = parse::trim(raw);
@@ -91,6 +91,7 @@ std::string hash_file_sha256(const fs::path& path) {
     in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
     if (const std::streamsize got = in.gcount(); got > 0) sha.update(buf.data(), static_cast<std::size_t>(got));
   }
+  if (in.bad()) throw std::runtime_error("fetch: read error on " + parse::utf8_from_path(path));
   return sha.hex();
 }
 
@@ -99,7 +100,7 @@ std::string query_civitai_json(std::string_view api_url) {
       k_curl_bin, "-sSfL", "--proto", "=https", "--proto-redir", "=https", "-g",
       "--connect-timeout", "15", "--max-time", "30", "-K", "-",
   };
-  const std::string cfg = build_curl_config(api_url, ParsedUrl::Host::civitai);
+  const std::string cfg = curl_config(api_url, ParsedUrl::Host::civitai);
   os::Process proc(args, true, true);
   proc.write_all(cfg.data(), cfg.size());
   proc.close_stdin();
@@ -157,7 +158,22 @@ ParsedUrl build_hf_url(std::string_view owner, std::string_view repo, std::strin
           sanitize_filename(url_decode(segs.back())), {}};
 }
 
+}  // namespace
+
+bool is_https_url(std::string_view url) noexcept { return !parse_https_host(url).empty(); }
+
+std::string build_curl_config(std::string_view url, ParsedUrl::Host host) {
+  if (!is_https_url(url)) throw std::runtime_error("fetch: only https:// URLs can be downloaded, got '" + std::string(url) + "'");
+  return curl_config(url, host);
 }
+
+void download_to_part(std::string_view url, std::string_view display_url, ParsedUrl::Host host,
+                      const std::filesystem::path& part_path) {
+  if (!is_https_url(url)) throw std::runtime_error("fetch: only https:// URLs can be downloaded, got '" + std::string(url) + "'");
+  run_curl_download(url, display_url, host, part_path);
+}
+
+std::string sha256_file(const std::filesystem::path& path) { return hash_file_sha256(path); }
 
 bool is_url(std::string_view spec) noexcept {
   return starts_with_ci(spec, "https://") || starts_with_ci(spec, "http://") || starts_with_ci(spec, "hf://");
@@ -365,3 +381,4 @@ fs::path resolve_url(std::string_view url, std::string_view folder, std::span<co
 }
 
 }
+

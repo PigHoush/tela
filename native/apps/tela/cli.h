@@ -40,7 +40,7 @@ inline std::string usage_text() {
       "       tela doctor [--json] [--device <n>] [--models <dir>]\n"
       "       tela quantize --in <checkpoint> -o <out.safetensors> [--format int4|nvfp4] [--act-scales <file>] [--hessians <dir>] [--hadamard none|16] [--av-lambda <f>] [--keep-int8-blocks <csv>] [--lora ...] [--models <dir>] [--device <n>]\n"
       "       tela pull <recipe> [--models <dir>] [--quant <component>=<format> ...] [--yes] [--offline]\n"
-      "       tela pull --list [--models <dir>]\n"
+      "       tela pull --list\n"
       "       tela --version\n"
       "quant: repeatable --quant <part>=<type>:\n"
       "       dit=bf16|int8|w4a4|w4a8|nvfp4|nvfp4a8  (default: int8; w4a8 for INT4 ckpts; nvfp4 for NVFP4 ckpts)\n"

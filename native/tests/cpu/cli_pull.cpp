@@ -1,14 +1,23 @@
 #include "check.h"
 #include "pull.h"
 
+#include "core/fetch.h"
+
+#include <cstdio>
 #include <filesystem>
-#include <stdexcept>
+#include <fstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace tela;
 namespace fs = std::filesystem;
+using check::EnvGuard;
+using check::error_of;
 using check::require;
+using check::ScratchDir;
+using check::write_text;
 using cli::pull::Component;
 using cli::pull::Item;
 using cli::pull::Recipe;
@@ -16,9 +25,10 @@ using cli::pull::Variant;
 
 namespace {
 
-const std::string k_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+// sha256("abc"), the canonical one-block vector.
+const std::string k_abc_sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-std::string sha(std::string seed) { return std::string(64, '0').replace(0, seed.size(), seed); }
+std::string sha(std::string tag) { return std::string(64 - tag.size(), '0') + tag; }
 
 std::string fixture() {
   return R"({
@@ -29,13 +39,13 @@ std::string fixture() {
       "components": [
         {"name": "dit", "default": "int8", "variants": [
           {"format": "int8", "repo": "org/repo", "path": "dit/int8.safetensors",
-           "dest": "diffusion_models/int8.safetensors", "sha256": "SHA8", "bytes": 1024},
+           "dest": "diffusion_models/int8.safetensors", "sha256": "PLACEHOLDER_A", "bytes": 1024},
           {"format": "int4", "repo": "org/repo", "path": "dit/int4.safetensors",
-           "dest": "diffusion_models/int4.safetensors", "sha256": "SHA4", "bytes": 512}
+           "dest": "diffusion_models/int4.safetensors", "sha256": "PLACEHOLDER_B", "bytes": 512}
         ]},
         {"name": "text", "default": "int8", "variants": [
           {"format": "int8", "repo": "org/repo", "path": "text/int8.safetensors",
-           "dest": "text_encoders/int8.safetensors", "sha256": "SHAT", "bytes": 2048}
+           "dest": "text_encoders/int8.safetensors", "sha256": "PLACEHOLDER_C", "bytes": 2048}
         ]}
       ]
     }
@@ -45,134 +55,318 @@ std::string fixture() {
 
 std::string replaced(std::string text, std::string_view needle, const std::string& value) {
   const std::size_t at = text.find(needle);
-  require(at != std::string::npos, "fixture placeholder missing");
+  require(at != std::string::npos, "fixture placeholder missing: " + std::string(needle));
   text.replace(at, needle.size(), value);
   return text;
 }
 
-std::string with_hashes() {
+std::string hashed_fixture(const std::string& a = sha("a"), const std::string& b = sha("b"),
+                           const std::string& c = sha("c")) {
   std::string text = fixture();
-  text = replaced(text, "SHA8", sha("a"));
-  text = replaced(text, "SHA4", sha("b"));
-  return replaced(text, "SHAT", sha("c"));
+  text = replaced(text, "PLACEHOLDER_A", a);
+  text = replaced(text, "PLACEHOLDER_B", b);
+  return replaced(text, "PLACEHOLDER_C", c);
 }
 
-std::string error_of(auto&& call) { return check::error_of(call); }
-
-void parse_ok() {
-  const std::vector<Recipe> recipes = cli::pull::parse_recipes(with_hashes());
-  require(recipes.size() == 1, "one recipe");
-  require(recipes[0].name == "test" && recipes[0].license_name == "MIT", "recipe fields");
-  require(recipes[0].components.size() == 2 && recipes[0].components[0].name == "dit", "components");
-  require(recipes[0].components[0].variants.size() == 2, "variants");
-  const Recipe& recipe = cli::pull::find_recipe(recipes, "test");
-  require(recipe.components[0].variants[0].bytes == 1024, "byte count");
-
-  const Item dflt = cli::pull::select(recipe, recipe.components[0], "");
-  require(dflt.variant != nullptr && dflt.variant->format == "int8", "default variant");
-  const Item explicit_int4 = cli::pull::select(recipe, recipe.components[0], "int4");
-  require(explicit_int4.variant->dest == "diffusion_models/int4.safetensors", "explicit variant");
-  const std::string unknown = error_of([&] { cli::pull::select(recipe, recipe.components[0], "fp8"); });
-  require(unknown.find("available: int8|int4") != std::string::npos, "unknown format lists variants: " + unknown);
-  const std::string no_recipe = error_of([&] { cli::pull::find_recipe(recipes, "nope"); });
-  require(no_recipe.find("known: test") != std::string::npos, "unknown recipe lists names");
+std::string read_text_of(const fs::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  require(static_cast<bool>(in), "cannot open " + file.string());
+  std::string out;
+  char buf[4096];
+  while (in.read(buf, sizeof buf) || in.gcount() > 0) out.append(buf, static_cast<std::size_t>(in.gcount()));
+  return out;
 }
 
-void parse_rejects() {
-  require(error_of([] { cli::pull::parse_recipes("{oops}"); }).find("not valid JSON") != std::string::npos, "bad json");
-  require(error_of([] { cli::pull::parse_recipes("{}"); }).find("recipes") != std::string::npos, "no recipes map");
-
-  std::string bad_sha = with_hashes();
-  bad_sha = replaced(bad_sha, sha("a"), std::string(63, 'a'));
-  require(error_of([&] { cli::pull::parse_recipes(bad_sha); }).find("64 lowercase hex") != std::string::npos, "short sha");
-
-  std::string upper = with_hashes();
-  upper = replaced(upper, sha("a"), std::string(64, 'A'));
-  require(error_of([&] { cli::pull::parse_recipes(upper); }).find("lowercase") != std::string::npos, "upper sha");
-
-  std::string no_license = with_hashes();
-  no_license = replaced(no_license, "\"license\": {\"name\": \"MIT\", \"url\": \"https://example.com/license\"},\n", "");
-  require(error_of([&] { cli::pull::parse_recipes(no_license); }).find("license") != std::string::npos, "license");
-
-  std::string dup = with_hashes();
-  dup = replaced(dup, "\"format\": \"int4\"", "\"format\": \"int8\"");
-  require(error_of([&] { cli::pull::parse_recipes(dup); }).find("repeats format") != std::string::npos, "dup format");
-
-  std::string bad_default = with_hashes();
-  bad_default = replaced(bad_default, "\"default\": \"int8\"", "\"default\": \"int2\"");
-  require(error_of([&] { cli::pull::parse_recipes(bad_default); }).find("is not a variant") != std::string::npos, "default");
-
-  std::string zero = with_hashes();
-  zero = replaced(zero, "\"bytes\": 512", "\"bytes\": 0");
-  require(error_of([&] { cli::pull::parse_recipes(zero); }).find("positive integer") != std::string::npos, "bytes");
-
-  std::string win_sep = with_hashes();
-  win_sep = replaced(win_sep, "\"dest\": \"diffusion_models/int4.safetensors\"",
-                     "\"dest\": \"diffusion_models\\\\int4.safetensors\"");
-  require(error_of([&] { cli::pull::parse_recipes(win_sep); }).find("'/' separators") != std::string::npos,
-          "backslash dest");
+std::string write_blob(const fs::path& path, std::size_t bytes, char fill = 'x') {
+  write_text(path, std::string(bytes, fill));
+  return fetch::sha256_file(path);
 }
 
-void dest_safety() {
-  const fs::path root = fs::temp_directory_path() / "tela_pull_root";
-  require(cli::pull::child_path(root, "vae/x.safetensors") == root / "vae" / "x.safetensors", "nested dest");
-  require(error_of([&] { cli::pull::child_path(root, "../escape.safetensors"); }).find("'..'") != std::string::npos, "dotdot");
-  require(error_of([&] { cli::pull::child_path(root, "a/../../escape.safetensors"); }).find("'..'") != std::string::npos, "deep");
-  require(error_of([&] { cli::pull::child_path(root, "/etc/passwd"); }).find("relative") != std::string::npos, "posix abs");
-  require(error_of([&] { cli::pull::child_path(root, "C:/Windows/x.safetensors"); }).find("relative") != std::string::npos, "win drive slash");
-  require(error_of([&] { cli::pull::child_path(root, "C:\\Windows\\x.safetensors"); }).find("relative") != std::string::npos, "win drive backslash");
-  require(error_of([&] { cli::pull::child_path(root, "\\\\server\\share\\x.safetensors"); }).find("relative") != std::string::npos, "unc");
+Variant variant_of(std::uint64_t bytes, std::string sha256) {
+  Variant variant;
+  variant.bytes = bytes;
+  variant.sha256 = std::move(sha256);
+  return variant;
 }
 
-void digest_and_sizes() {
-  const fs::path tmp = fs::temp_directory_path() / ("tela_pull_" + std::to_string(os::process_id()) + ".bin");
-  {
-    std::FILE* fp = std::fopen(tmp.string().c_str(), "wb");
-    require(fp != nullptr, "temp file");
-    std::fwrite("abc", 1, 3, fp);
-    std::fclose(fp);
-  }
-  require(cli::pull::sha256_of_file(tmp) == k_hex, "sha256 of abc");
-  std::remove(tmp.string().c_str());
-  require(cli::pull::human_bytes(20ull * 1000 * 1000 * 1000).find("GB") != std::string::npos, "gigabytes");
-  require(cli::pull::human_bytes(512ull * 1024).find("kB") != std::string::npos, "kilobytes");
-}
-
-void offline_refuses() {
-  const fs::path dir = fs::temp_directory_path() / ("tela_pull_cfg_" + std::to_string(os::process_id()));
-  fs::create_directories(dir);
-  const fs::path recipes = dir / "recipes.json";
-  {
-    std::FILE* fp = std::fopen(recipes.string().c_str(), "wb");
-    require(fp != nullptr, "recipes file");
-    const std::string text = with_hashes();
-    std::fwrite(text.data(), 1, text.size(), fp);
-    std::fclose(fp);
-  }
-  os::set_env("TELA_RECIPES", recipes.string().c_str());
-  const fs::path models = dir / "models";
-  fs::create_directories(models);
-  require(cli::pull::run({"--list"}) == 0, "list exits 0");
-  const std::string refused = error_of([&] { cli::pull::run({"--offline", "test", "--models", models.string()}); });
-  require(refused.find("--offline") != std::string::npos, "offline refusal: " + refused);
-  require(refused.find("51.53 GB") == std::string::npos, "offline message carries the shortfall");
-  os::unset_env("TELA_RECIPES");
-  fs::remove_all(dir);
-}
-
-}
+}  // namespace
 
 int main() {
-  try {
-    parse_ok();
-    parse_rejects();
-    dest_safety();
-    digest_and_sizes();
-    offline_refuses();
-    std::printf("cli_pull ok\n");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "cli_pull failed: %s\n", error.what());
-    return 1;
-  }
+  int status = 0;
+  auto step = [&](const char* name, auto&& body) {
+    const int code = check::run(name, body);
+    status = code == 1 ? 1 : (status == 0 ? code : status);
+  };
+
+  step("parse_ok", [] {
+    const std::vector<Recipe> recipes = cli::pull::parse_recipes(hashed_fixture());
+    require(recipes.size() == 1 && recipes[0].name == "test", "one recipe");
+    require(recipes[0].license_name == "MIT" && recipes[0].license_url == "https://example.com/license", "license");
+    require(recipes[0].components.size() == 2 && recipes[0].components[0].name == "dit", "components");
+    require(recipes[0].components[0].variants.size() == 2, "variants");
+    require(recipes[0].components[0].variants[0].bytes == 1024, "byte count");
+    const Recipe& recipe = cli::pull::find_recipe(recipes, "test");
+    const Item dflt = cli::pull::select(recipe, recipe.components[0], "");
+    require(dflt.variant != nullptr && dflt.variant->format == "int8", "default variant");
+    const Item int4 = cli::pull::select(recipe, recipe.components[0], "int4");
+    require(int4.variant->dest == "diffusion_models/int4.safetensors", "explicit variant");
+    require(error_of([&] { cli::pull::select(recipe, recipe.components[0], "fp8"); }).find("available: int8|int4") !=
+                std::string::npos,
+            "unknown format lists the alternatives");
+    require(error_of([&] { cli::pull::find_recipe(recipes, "nope"); }).find("known: test") != std::string::npos,
+            "unknown recipe lists the known names");
+  });
+
+  step("parse_rejects", [] {
+    require(error_of([] { cli::pull::parse_recipes("{oops}"); }).find("not valid JSON") != std::string::npos, "bad json");
+    require(error_of([] { cli::pull::parse_recipes("{}"); }).find("recipes") != std::string::npos, "no recipes map");
+
+    require(error_of([] { cli::pull::parse_recipes(hashed_fixture(std::string(63, 'a'))); }).find("64 lowercase hex") !=
+                std::string::npos,
+            "short sha");
+
+    require(error_of([] { cli::pull::parse_recipes(hashed_fixture(std::string(64, 'A'))); }).find("lowercase") !=
+                std::string::npos,
+            "uppercase sha");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"license\": {\"name\": \"MIT\", \"url\": \"https://example.com/license\"},\n", "");
+              cli::pull::parse_recipes(text);
+            }).find("license") != std::string::npos,
+            "missing license");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"format\": \"int4\"", "\"format\": \"int8\"");
+              cli::pull::parse_recipes(text);
+            }).find("repeats format") != std::string::npos,
+            "duplicate format");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"default\": \"int8\"", "\"default\": \"int2\"");
+              cli::pull::parse_recipes(text);
+            }).find("is not a variant") != std::string::npos,
+            "default format must exist");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"bytes\": 512", "\"bytes\": 0");
+              cli::pull::parse_recipes(text);
+            }).find("positive integer") != std::string::npos,
+            "zero bytes");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"dest\": \"diffusion_models/int4.safetensors\"",
+                              "\"dest\": \"diffusion_models\\\\int4.safetensors\"");
+              cli::pull::parse_recipes(text);
+            }).find("'/' separators") != std::string::npos,
+            "backslash dest");
+
+    require(error_of([&] { cli::pull::parse_recipes(hashed_fixture(sha("a"), sha("b"), sha("c"))); }).empty(), "ok");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"repo\": \"org/repo\"", "\"repo\": \"org/re po\"");
+              cli::pull::parse_recipes(text);
+            }).find("owner/name") != std::string::npos,
+            "repo with a space");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"repo\": \"org/repo\"", "\"repo\": \"org\"");
+              cli::pull::parse_recipes(text);
+            }).find("owner/name") != std::string::npos,
+            "repo without an owner");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"path\": \"dit/int8.safetensors\"", "\"path\": \"../etc/passwd\"");
+              cli::pull::parse_recipes(text);
+            }).find(".path must be") != std::string::npos,
+            "path with ..");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"path\": \"dit/int8.safetensors\"", "\"path\": \"dit//int8.safetensors\"");
+              cli::pull::parse_recipes(text);
+            }).find(".path must be") != std::string::npos,
+            "path with an empty segment");
+  });
+
+  step("real_manifest", [] {
+    const fs::path manifest = check::repo("native/presets/recipes.json");
+    require(fs::is_regular_file(manifest), "shipped recipes.json is missing: " + manifest.string());
+    const std::vector<Recipe> recipes = cli::pull::parse_recipes(read_text_of(manifest));
+    require(!recipes.empty(), "shipped recipes.json declares no recipes");
+    for (const Recipe& recipe : recipes) {
+      require(!recipe.license_name.empty() && !recipe.license_url.empty(), "license of " + recipe.name);
+      for (const Component& component : recipe.components)
+        for (const Variant& variant : component.variants) {
+          require(variant.bytes > 0, "byte count of " + variant.dest);
+          require(variant.sha256.size() == 64, "sha256 of " + variant.dest);
+          const fs::path child = cli::pull::child_path(fs::path("models-root"), variant.dest);
+          require(child.parent_path() != fs::path("models-root"), "dest of " + variant.dest + " sits at the root");
+        }
+    }
+  });
+
+  step("https_and_curl_config", [] {
+    require(fetch::is_https_url("https://huggingface.co"), "plain https is accepted");
+    require(!fetch::is_https_url("http://huggingface.co"), "http is refused");
+    require(!fetch::is_https_url("file:///etc/passwd"), "file scheme is refused");
+    require(!fetch::is_https_url("smb://share/x"), "smb scheme is refused");
+    require(!fetch::is_https_url("https://user:pass@host/x"), "credentials are refused");
+    require(!fetch::is_https_url("https://host/x\nheader = \"X: y\""), "control characters are refused");
+    require(error_of([] { fetch::build_curl_config("http://host/x", fetch::ParsedUrl::Host::huggingface); })
+                .find("only https://") != std::string::npos,
+            "build_curl_config refuses http");
+
+    {
+      const EnvGuard token("HF_TOKEN", "a\"b\\c");
+      const std::string cfg = fetch::build_curl_config("https://host/x", fetch::ParsedUrl::Host::huggingface);
+      require(cfg.find("url = \"https://host/x\"") != std::string::npos, "url is quoted");
+      require(cfg.find("header = \"Authorization: Bearer a\\\"b\\\\c\"") != std::string::npos,
+              "token is escaped inside -K - quotes: " + cfg);
+    }
+    {
+      const EnvGuard token("HF_TOKEN", std::string("bad\ntoken"));
+      const std::string cfg = fetch::build_curl_config("https://host/x", fetch::ParsedUrl::Host::huggingface);
+      require(cfg.find("header") == std::string::npos, "a token with control characters is dropped: " + cfg);
+    }
+  });
+
+  step("endpoint_rules", [] {
+    require(cli::pull::endpoint("") == "https://huggingface.co", "default endpoint");
+    require(cli::pull::endpoint("  https://hf-mirror.com//  ") == "https://hf-mirror.com", "trailing slashes trimmed");
+    for (const std::string bad : {"http://mirror.example", "https://user@mirror.example",
+                                  "https://mirror.example\nheader = \"X: y\""}) {
+      const std::string message = error_of([&] { cli::pull::endpoint(bad); });
+      require(message.find("https://") != std::string::npos, "endpoint refused: " + bad + " -> " + message);
+    }
+  });
+
+  step("dest_safety", [] {
+    const fs::path root = fs::temp_directory_path() / "tela_pull_root";
+    require(cli::pull::child_path(root, "vae/x.safetensors") == root / "vae" / "x.safetensors", "nested dest");
+    require(error_of([&] { cli::pull::child_path(root, "../escape.safetensors"); }).find("'..'") != std::string::npos,
+            "leading ..");
+    require(error_of([&] { cli::pull::child_path(root, "a/../../escape.safetensors"); }).find("'..'") != std::string::npos,
+            "embedded ..");
+    require(error_of([&] { cli::pull::child_path(root, "/etc/passwd"); }).find("relative") != std::string::npos,
+            "posix absolute");
+    require(error_of([&] { cli::pull::child_path(root, "C:/Windows/x.safetensors"); }).find("relative") != std::string::npos,
+            "windows drive with a slash");
+    require(error_of([&] { cli::pull::child_path(root, "C:Windows/x.safetensors"); }).find("relative") != std::string::npos,
+            "windows drive-relative");
+    require(error_of([&] { cli::pull::child_path(root, "C:\\Windows\\x.safetensors"); }).find("'/' separators") !=
+                std::string::npos,
+            "windows drive with a backslash");
+    require(error_of([&] { cli::pull::child_path(root, "a\\..\\..\\escape.safetensors"); }).find("'/' separators") !=
+                std::string::npos,
+            "backslash escape");
+    require(error_of([&] { cli::pull::child_path(root, "\\\\server\\share\\x.safetensors"); }).find("'/' separators") !=
+                std::string::npos,
+            "unc path");
+  });
+
+  step("digest_and_sizes", [] {
+    ScratchDir dir("sha");
+    const fs::path abc = dir.dir / "abc.bin";
+    write_text(abc, "abc");
+    require(fetch::sha256_file(abc) == k_abc_sha256, "sha256 of \"abc\" matches the vector");
+    require(fetch::sha256_file(check::repo("native/tests/cpu/cli_pull.cpp")).size() == 64, "64 hex digits");
+    require(cli::pull::human_bytes(20ull * 1000 * 1000 * 1000).find("GB") != std::string::npos, "gigabytes");
+    require(cli::pull::human_bytes(512ull * 1024).find("kB") != std::string::npos, "kilobytes");
+  });
+
+  step("existing_file_rules", [] {
+    ScratchDir dir("exists");
+    const fs::path good = dir.dir / "good.bin";
+    const Variant variant = variant_of(8, write_blob(good, 8));
+    require(cli::pull::existing_matches(variant, good), "a matching file is accepted");
+
+    const fs::path empty = dir.dir / "empty.bin";
+    write_text(empty, "");
+    require(error_of([&] { cli::pull::existing_matches(variant, empty); }).find("empty") != std::string::npos,
+            "a zero-byte file is refused instead of overwritten");
+
+    const fs::path short_file = dir.dir / "short.bin";
+    write_blob(short_file, 4);
+    require(error_of([&] { cli::pull::existing_matches(variant, short_file); }).find("expected 8") != std::string::npos,
+            "a wrong byte count is refused before hashing");
+
+    const fs::path corrupt = dir.dir / "corrupt.bin";
+    write_blob(corrupt, 8, 'y');
+    require(error_of([&] { cli::pull::existing_matches(variant, corrupt); }).find("different sha256") !=
+                std::string::npos,
+            "a wrong sha256 is refused");
+
+    const fs::path directory = dir.dir / "dirdest";
+    fs::create_directories(directory);
+    require(error_of([&] { cli::pull::existing_matches(variant, directory); }).find("not a regular file") !=
+                std::string::npos,
+            "a directory is refused");
+
+    const fs::path link = dir.dir / "link.bin";
+    std::error_code ec;
+    fs::create_symlink(good, link, ec);
+    if (!ec)
+      require(error_of([&] { cli::pull::existing_matches(variant, link); }).find("not a regular file") !=
+                  std::string::npos,
+              "a symlink is refused");
+    else
+      std::printf("existing_file_rules: symlink skipped (%s)\n", ec.message().c_str());
+  });
+
+  step("part_verification", [] {
+    ScratchDir dir("part");
+    const Variant variant = variant_of(8, sha("c"));
+
+    const fs::path short_part = dir.dir / "short.part";
+    write_blob(short_part, 4);
+    require(error_of([&] { cli::pull::verify_part(variant, short_part); }).find("expected 8") != std::string::npos,
+            "a short part is refused");
+    require(!fs::exists(short_part), "a short part is removed");
+
+    const fs::path wrong_sha = dir.dir / "wrong.part";
+    write_blob(wrong_sha, 8);
+    require(error_of([&] { cli::pull::verify_part(variant, wrong_sha); }).find("sha256 mismatch") != std::string::npos,
+            "a wrong sha256 is refused");
+    require(!fs::exists(wrong_sha), "a wrong-sha part is removed");
+  });
+
+  step("offline_refuses", [] {
+    ScratchDir dir("offline");
+    const fs::path recipes = dir.dir / "recipes.json";
+    write_text(recipes, hashed_fixture());
+    const EnvGuard guard("TELA_RECIPES", recipes.string());
+    const fs::path models = dir.dir / "models";
+    fs::create_directories(models);
+    require(cli::pull::run({"--list"}) == 0, "--list exits 0");
+    const std::string refused = error_of([&] { cli::pull::run({"--offline", "test", "--models", models.string()}); });
+    require(refused.find("--offline") != std::string::npos, "offline refusal names --offline: " + refused);
+    require(refused.find("kB") != std::string::npos, "offline refusal reports the missing size: " + refused);
+    require(error_of([&] { cli::pull::run({"--offline", "--yes=false", "test", "--models", models.string()}); })
+                .find("takes no value") != std::string::npos,
+            "boolean flags reject =value");
+    require(error_of([&] { cli::pull::run({"test", "--models", ""}); }).find("needs a directory") != std::string::npos,
+            "an empty --models is rejected");
+  });
+
+  step("offline_passes", [] {
+    ScratchDir dir("present");
+    const fs::path models = dir.dir / "models";
+    const std::string hash_dit = write_blob(models / "diffusion_models" / "int8.safetensors", 1024, 'a');
+    const std::string hash_text = write_blob(models / "text_encoders" / "int8.safetensors", 2048, 'b');
+    const fs::path recipes = dir.dir / "recipes.json";
+    write_text(recipes, hashed_fixture(hash_dit, sha("b"), hash_text));
+    const EnvGuard guard("TELA_RECIPES", recipes.string());
+    require(cli::pull::run({"--offline", "test", "--models", models.string()}) == 0,
+            "offline passes when every file on disk matches the manifest");
+  });
+
+  return status;
 }

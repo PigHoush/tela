@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -29,13 +30,15 @@ using json = nlohmann::json;
 
 constexpr const char* k_pull_usage =
     "usage: tela pull <recipe> [--models <dir>] [--quant <component>=<format> ...] [--yes] [--offline]\n"
-    "       tela pull --list [--models <dir>]\n"
+    "       tela pull --list\n"
     "       Recipes live in presets/recipes.json. Each entry names a Hugging Face repo, a file, the dest under the\n"
     "       models root, the upstream LFS sha256 and the byte count. --quant picks an alternate weight file for one\n"
     "       component (dit, text, vae-video, vae-audio); --models overrides the write root; --offline verifies what\n"
     "       is on disk without touching the network; --yes skips the confirmation prompt (required when not a TTY).\n"
     "env:   HF_TOKEN (optional bearer token), HF_ENDPOINT (default https://huggingface.co, e.g. https://hf-mirror.com),\n"
     "       TELA_RECIPES (override the recipes.json path)\n";
+
+constexpr const char* k_hf_default = "https://huggingface.co";
 
 [[noreturn]] void bad(const std::string& problem) { throw std::runtime_error(problem + "\n" + k_pull_usage); }
 
@@ -52,12 +55,42 @@ bool is_sha256_hex(const std::string& value) {
   return true;
 }
 
+bool is_name_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+         c == '-' || c == '+' || c == '~';
+}
+
+bool is_path_segment(std::string_view segment) {
+  if (segment.empty() || segment == "." || segment == "..") return false;
+  for (const char c : segment)
+    if (!is_name_char(c)) return false;
+  return true;
+}
+
+void require_repo(std::string_view repo, const std::string& where) {
+  const auto parts = parse::split(repo, '/');
+  if (parts.size() != 2 || !is_path_segment(parts[0]) || !is_path_segment(parts[1]))
+    throw std::runtime_error("pull: " + where + ".repo must be 'owner/name' with [A-Za-z0-9._+-] segments, got '" +
+                             std::string(repo) + "'");
+}
+
+void require_remote_path(std::string_view path, const std::string& where) {
+  const auto parts = parse::split(path, '/');
+  bool ok = !parts.empty();
+  for (const std::string_view segment : parts) ok = ok && is_path_segment(segment);
+  if (!ok)
+    throw std::runtime_error("pull: " + where + ".path must be '/'-separated [A-Za-z0-9._+-] segments, got '" +
+                             std::string(path) + "'");
+}
+
 Variant parse_variant(const json& obj, const std::string& where) {
   if (!obj.is_object()) throw std::runtime_error("pull: " + where + " must be an object");
   Variant v;
   v.format = need_string(obj, "format", where);
   v.repo = need_string(obj, "repo", where);
+  require_repo(v.repo, where);
   v.path = need_string(obj, "path", where);
+  require_remote_path(v.path, where);
   v.dest = need_string(obj, "dest", where);
   if (v.dest.find('\\') != std::string::npos)
     throw std::runtime_error("pull: " + where + ".dest must use '/' separators, not '\\'");
@@ -118,36 +151,10 @@ Recipe parse_recipe(const json& obj, const std::string& name) {
 std::string read_text(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
   if (!in) throw std::runtime_error("pull: cannot read " + parse::utf8_from_path(file));
-  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  if (in.bad()) throw std::runtime_error("pull: read error on " + parse::utf8_from_path(file));
+  return text;
 }
-
-std::uint64_t file_size_or_zero(const fs::path& file) {
-  std::error_code ec;
-  const auto size = fs::file_size(file, ec);
-  return ec ? 0 : static_cast<std::uint64_t>(size);
-}
-
-std::string trimmed(std::string_view raw) {
-  const std::size_t begin = raw.find_first_not_of(" \t\r\n");
-  if (begin == std::string_view::npos) return {};
-  const std::size_t end = raw.find_last_not_of(" \t\r\n");
-  return std::string(raw.substr(begin, end - begin + 1));
-}
-
-std::string hf_endpoint() {
-  std::string value = trimmed(os::env_var("HF_ENDPOINT"));
-  if (value.empty()) value = "https://huggingface.co";
-  while (value.size() > 1 && value.back() == '/') value.pop_back();
-  return value;
-}
-
-std::string hf_token() {
-  std::string token = trimmed(os::env_var("HF_TOKEN"));
-  if (token.empty()) token = trimmed(os::env_var("HUGGING_FACE_HUB_TOKEN"));
-  return token;
-}
-
-const char* curl_binary() { return os::k_is_windows ? "curl.exe" : "curl"; }
 
 fs::path part_path(const fs::path& dest) {
   fs::path part = dest;
@@ -155,36 +162,22 @@ fs::path part_path(const fs::path& dest) {
   return part;
 }
 
-void fetch(const Variant& variant, const fs::path& dest) {
-  const fs::path part = part_path(dest);
-  std::string config = "url = \"" + hf_endpoint() + "/" + variant.repo + "/resolve/main/" + variant.path + "?download=true\"\n";
-  const std::string token = hf_token();
-  if (!token.empty()) config += "header = \"Authorization: Bearer " + token + "\"\n";
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    std::vector<std::string> args{curl_binary(), "-L", "--fail", "--retry", "3", "--retry-delay", "2"};
-    const bool resume = fs::is_regular_file(part);
-    if (resume) args.emplace_back("-C"), args.emplace_back("-");
-    args.emplace_back("-K"), args.emplace_back("-"), args.emplace_back("-o"), args.emplace_back(parse::utf8_from_path(part));
-    os::Process proc(args, true, false);
-    proc.write_all(config.data(), config.size());
-    const int rc = proc.finish();
-    if (rc == 0) return;
-    std::error_code ec;
-    if (rc != 33 || attempt > 0)
-      throw std::runtime_error("pull: curl exited " + std::to_string(rc) + " for " + variant.repo + "/" + variant.path +
-                               "; the partial file " + parse::utf8_from_path(part) + " is kept for the next run");
-    fs::remove(part, ec);
-  }
+bool is_inside(const fs::path& base, const fs::path& target) {
+  const fs::path relative = target.lexically_relative(base);
+  if (relative.empty()) return false;
+  for (const fs::path& part : relative)
+    if (part == "..") return false;
+  return true;
 }
 
 bool confirm(std::uint64_t missing_bytes) {
   if (!os::is_tty(0)) return false;
-  std::printf("pull: download %.2f GB now? [y/N] ", double(missing_bytes) / 1e9);
+  std::printf("pull: download %s now? [y/N] ", human_bytes(missing_bytes).c_str());
   std::fflush(stdout);
   char buf[64];
   if (!std::fgets(buf, sizeof buf, stdin)) return false;
-  const std::string answer = trimmed(buf);
-  return answer == "y" || answer == "Y" || answer == "yes";
+  const std::string answer = parse::ascii_lower(std::string(parse::trim(buf)));
+  return answer == "y" || answer == "yes";
 }
 
 struct Plan {
@@ -202,6 +195,10 @@ struct PullCli {
   bool offline = false;
 };
 
+void require_no_value(const std::string& key, const std::optional<std::string>& eq) {
+  if (eq) bad("pull: --" + key + " takes no value, got --" + key + "=" + *eq);
+}
+
 PullCli parse_args(const std::vector<std::string>& args) {
   PullCli cli;
   for (FlagCursor cur{args, 0, false}; !cur.done();) {
@@ -212,11 +209,20 @@ PullCli parse_args(const std::vector<std::string>& args) {
       continue;
     }
     auto [key, eq] = cur.next();
-    if (key == "list") cli.list = true;
-    else if (key == "yes") cli.yes = true;
-    else if (key == "offline") cli.offline = true;
-    else if (key == "models") cli.models = parse::path_from_utf8(cur.need(key, eq));
-    else if (key == "quant") {
+    if (key == "list") {
+      require_no_value(key, eq);
+      cli.list = true;
+    } else if (key == "yes") {
+      require_no_value(key, eq);
+      cli.yes = true;
+    } else if (key == "offline") {
+      require_no_value(key, eq);
+      cli.offline = true;
+    } else if (key == "models") {
+      const std::string value = cur.need(key, eq);
+      if (parse::trim(value).empty()) bad("pull: --models needs a directory, got an empty value");
+      cli.models = parse::path_from_utf8(value);
+    } else if (key == "quant") {
       const std::string spec = cur.need(key, eq);
       const std::size_t at = spec.find('=');
       if (at == std::string::npos || at == 0 || at + 1 == spec.size())
@@ -240,7 +246,57 @@ void print_list(const std::vector<Recipe>& recipes) {
   std::printf("\nfetch with: tela pull <recipe> [--quant <component>=<format> ...]\n");
 }
 
+std::vector<Plan> build_plan(const Recipe& recipe, const PullCli& cli, const fs::path& root, std::uint64_t& missing) {
+  std::vector<Plan> plan;
+  for (const Component& c : recipe.components) {
+    std::string format;
+    for (const auto& [name, fmt] : cli.quant)
+      if (name == c.name) format = fmt;
+    Plan entry;
+    entry.item = select(recipe, c, format);
+    entry.dest = child_path(root, entry.item.variant->dest);
+    entry.present = existing_matches(*entry.item.variant, entry.dest);
+    if (!entry.present) missing += entry.item.variant->bytes;
+    std::printf("  %-10s %-8s %10s  %s%s\n", c.name.c_str(), entry.item.variant->format.c_str(),
+                human_bytes(entry.item.variant->bytes).c_str(), entry.item.variant->dest.c_str(),
+                entry.present ? "  [ok]" : "  [fetch]");
+    plan.push_back(std::move(entry));
+  }
+  return plan;
 }
+
+void download(const Variant& variant, const fs::path& dest) {
+  const fs::path part = part_path(dest);
+  std::error_code ec;
+  const auto status = fs::symlink_status(part, ec);
+  if (!ec && status.type() != fs::file_type::not_found && !fs::is_regular_file(status))
+    throw std::runtime_error("pull: " + parse::utf8_from_path(part) +
+                             " exists but is not a regular file; remove it to re-download");
+  const std::string url =
+      endpoint(os::env_var("HF_ENDPOINT")) + "/" + variant.repo + "/resolve/main/" + variant.path + "?download=true";
+  fetch::download_to_part(url, variant.repo + "/" + variant.path, fetch::ParsedUrl::Host::huggingface, part);
+}
+
+void execute_plan(const std::vector<Plan>& plan, const fs::path& root, std::uint64_t missing_bytes) {
+  for (const Plan& entry : plan) {
+    if (entry.present) continue;
+    const Variant& variant = *entry.item.variant;
+    std::printf("pull: %s <- %s/%s\n", parse::utf8_from_path(entry.dest).c_str(), variant.repo.c_str(), variant.path.c_str());
+    std::fflush(stdout);
+    std::error_code ec;
+    fs::create_directories(entry.dest.parent_path(), ec);
+    if (ec)
+      throw std::runtime_error("pull: cannot create " + parse::utf8_from_path(entry.dest.parent_path()) + ": " + ec.message());
+    download(variant, entry.dest);
+    const fs::path part = part_path(entry.dest);
+    verify_part(variant, part);
+    os::atomic_replace(part, entry.dest);
+  }
+  std::printf("pull: done, %s installed under %s\n", human_bytes(missing_bytes).c_str(),
+              parse::utf8_from_path(root).c_str());
+}
+
+}  // namespace
 
 std::vector<Recipe> parse_recipes(std::string_view json_text) {
   json doc;
@@ -275,26 +331,26 @@ Item select(const Recipe& recipe, const Component& component, std::string_view f
                            "' (available: " + available + ")");
 }
 
-namespace {
-
-// Roots are host-specific.
-// Reject "C:/x", `\\share\x`, and host roots alike, so a Linux build cannot write them under the models root.
-bool looks_rooted(std::string_view text) {
-  const std::size_t first = text.find_first_not_of(" \t");
-  if (first == std::string_view::npos) return false;
-  const std::string_view s = text.substr(first);
-  if (s.size() >= 3 && std::isalpha(static_cast<unsigned char>(s[0])) && s[1] == ':' &&
-      (s[2] == '/' || s[2] == '\\'))
-    return true;
-  return s.starts_with("\\") || s.starts_with("//");
+std::string endpoint(std::string_view raw) {
+  std::string value(parse::trim(raw));
+  if (value.empty()) return k_hf_default;
+  while (value.size() > 1 && value.back() == '/') value.pop_back();
+  if (!fetch::is_https_url(value))
+    throw std::runtime_error("pull: HF_ENDPOINT must be a plain https:// URL without credentials or control characters, got '" +
+                             value + "'");
+  return value;
 }
 
-}  // namespace
-
 std::filesystem::path child_path(const std::filesystem::path& root, std::string_view dest) {
-  const fs::path relative = parse::path_from_utf8(dest);
+  if (dest.empty()) throw std::runtime_error("pull: a recipe entry has an empty dest");
+  if (dest.find('\\') != std::string::npos)
+    throw std::runtime_error("pull: dest '" + std::string(dest) + "' must use '/' separators, not '\\'");
+  const std::string_view spec = parse::trim(dest);
+  if (parse::has_drive_prefix(spec) || spec.starts_with("//"))
+    throw std::runtime_error("pull: dest '" + std::string(dest) + "' must be relative to the models root");
+  const fs::path relative = parse::path_from_utf8(spec);
   if (relative.empty()) throw std::runtime_error("pull: a recipe entry has an empty dest");
-  if (looks_rooted(dest) || relative.is_absolute() || relative.has_root_name() || relative.has_root_directory())
+  if (relative.is_absolute() || relative.has_root_name() || relative.has_root_directory())
     throw std::runtime_error("pull: dest '" + std::string(dest) + "' must be relative to the models root");
   for (const fs::path& part : relative)
     if (part == ".." || part == ".")
@@ -303,26 +359,12 @@ std::filesystem::path child_path(const std::filesystem::path& root, std::string_
   const fs::path out = root / relative;
   std::error_code ec;
   const fs::path base = fs::weakly_canonical(root, ec);
+  if (ec) throw std::runtime_error("pull: cannot resolve the models root " + parse::utf8_from_path(root) + ": " + ec.message());
   const fs::path target = fs::weakly_canonical(out, ec);
-  const std::string b = base.string(), s = target.string();
-  const bool inside = !b.empty() && s.starts_with(b) &&
-                      (s.size() == b.size() || s[b.size()] == '/' || s[b.size()] == fs::path::preferred_separator);
-  if (!inside) throw std::runtime_error("pull: dest '" + std::string(dest) + "' escapes " + parse::utf8_from_path(root));
+  if (ec) throw std::runtime_error("pull: cannot resolve dest '" + std::string(dest) + "': " + ec.message());
+  if (!is_inside(base, target))
+    throw std::runtime_error("pull: dest '" + std::string(dest) + "' escapes " + parse::utf8_from_path(root));
   return out;
-}
-
-std::string sha256_of_file(const std::filesystem::path& file) {
-  std::ifstream in(file, std::ios::binary);
-  if (!in) throw std::runtime_error("pull: cannot read " + parse::utf8_from_path(file));
-  Sha256 hasher;
-  std::vector<char> buf(std::size_t(4) << 20);
-  while (in) {
-    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-    const std::size_t got = static_cast<std::size_t>(in.gcount());
-    if (got == 0) break;
-    hasher.update(buf.data(), got);
-  }
-  return hasher.hex();
 }
 
 std::string human_bytes(std::uint64_t bytes) {
@@ -334,10 +376,53 @@ std::string human_bytes(std::uint64_t bytes) {
 }
 
 std::filesystem::path recipes_path() {
-  if (const std::string env = trimmed(os::env_var("TELA_RECIPES")); !env.empty()) return parse::path_from_utf8(env);
+  if (const std::string env(parse::trim(os::env_var("TELA_RECIPES"))); !env.empty()) return parse::path_from_utf8(env);
   const fs::path found = engine::find_data_file("recipes.json");
   if (found.empty()) throw std::runtime_error("pull: recipes.json was not found next to the binary or under native/presets");
   return found;
+}
+
+bool existing_matches(const Variant& variant, const std::filesystem::path& dest) {
+  std::error_code ec;
+  const auto status = fs::symlink_status(dest, ec);
+  if (ec || status.type() == fs::file_type::not_found) return false;
+  if (!fs::is_regular_file(status))
+    throw std::runtime_error("pull: " + parse::utf8_from_path(dest) +
+                             " exists but is not a regular file; remove it to re-download");
+  const auto size = fs::file_size(dest, ec);
+  if (ec) throw std::runtime_error("pull: cannot size " + parse::utf8_from_path(dest) + ": " + ec.message());
+  const std::uint64_t present = static_cast<std::uint64_t>(size);
+  if (present == 0)
+    throw std::runtime_error("pull: " + parse::utf8_from_path(dest) + " exists but is empty; remove it to re-download");
+  if (present != variant.bytes)
+    throw std::runtime_error("pull: " + parse::utf8_from_path(dest) + " is " + std::to_string(present) + " bytes, expected " +
+                             std::to_string(variant.bytes) + "; remove it to re-download");
+  const std::string actual = fetch::sha256_file(dest);
+  if (actual != variant.sha256)
+    throw std::runtime_error("pull: " + parse::utf8_from_path(dest) +
+                             " has a different sha256 than the recipe; remove it to re-download");
+  return true;
+}
+
+void verify_part(const Variant& variant, const std::filesystem::path& part) {
+  std::error_code ec;
+  const auto status = fs::symlink_status(part, ec);
+  if (ec || !fs::is_regular_file(status))
+    throw std::runtime_error("pull: the download did not produce a regular file at " + parse::utf8_from_path(part));
+  const auto size = fs::file_size(part, ec);
+  if (ec) throw std::runtime_error("pull: cannot size " + parse::utf8_from_path(part) + ": " + ec.message());
+  const std::uint64_t present = static_cast<std::uint64_t>(size);
+  if (present != variant.bytes) {
+    fs::remove(part, ec);
+    throw std::runtime_error("pull: " + parse::utf8_from_path(part) + " is " + std::to_string(present) + " bytes after the download, expected " +
+                             std::to_string(variant.bytes) + "; the partial file was removed");
+  }
+  const std::string actual = fetch::sha256_file(part);
+  if (actual != variant.sha256) {
+    fs::remove(part, ec);
+    throw std::runtime_error("pull: sha256 mismatch for " + parse::utf8_from_path(part) + "\n  expected " + variant.sha256 +
+                             "\n  actual   " + actual + "\n  the partial file was removed");
+  }
 }
 
 int run(const std::vector<std::string>& args) {
@@ -355,70 +440,32 @@ int run(const std::vector<std::string>& args) {
   }
   if (cli.recipe.empty()) bad("pull: name a recipe (see tela pull --list)");
   const Recipe& recipe = find_recipe(recipes, cli.recipe);
-  for (const auto& [component, format] : cli.quant) {
+  for (const auto& quant : cli.quant) {
     bool known = false;
-    for (const Component& c : recipe.components) known = known || c.name == component;
-    if (!known) throw std::runtime_error("pull: recipe " + recipe.name + " has no component '" + component + "'");
+    for (const Component& c : recipe.components) known = known || c.name == quant.first;
+    if (!known)
+      throw std::runtime_error("pull: recipe " + recipe.name + " has no component '" + quant.first + "' (--quant " +
+                               quant.first + "=" + quant.second + ")");
   }
   const fs::path root = parse::writable_models_dir(cli.models);
   if (root.empty()) throw std::runtime_error("pull: cannot resolve a models root; pass --models <dir>");
-  std::printf("pull: recipe %s into %s (%s)\n", recipe.name.c_str(), parse::utf8_from_path(root).c_str(), hf_endpoint().c_str());
-  std::vector<Plan> plan;
-  std::uint64_t missing_bytes = 0;
-  for (const Component& c : recipe.components) {
-    std::string format;
-    for (const auto& [name, fmt] : cli.quant)
-      if (name == c.name) format = fmt;
-    Plan entry;
-    entry.item = select(recipe, c, format);
-    entry.dest = child_path(root, entry.item.variant->dest);
-    const std::uint64_t present_bytes = file_size_or_zero(entry.dest);
-    if (present_bytes == entry.item.variant->bytes) {
-      if (sha256_of_file(entry.dest) != entry.item.variant->sha256)
-        throw std::runtime_error("pull: " + parse::utf8_from_path(entry.dest) +
-                                 " has a different sha256 than the recipe; remove it to re-download");
-      entry.present = true;
-    } else if (present_bytes != 0) {
-      throw std::runtime_error("pull: " + parse::utf8_from_path(entry.dest) + " is " + std::to_string(present_bytes) +
-                               " bytes, expected " + std::to_string(entry.item.variant->bytes) + "; remove it to re-download");
-    }
-    if (!entry.present) missing_bytes += entry.item.variant->bytes;
-    std::printf("  %-10s %-8s %10s  %s%s\n", c.name.c_str(), entry.item.variant->format.c_str(),
-                human_bytes(entry.item.variant->bytes).c_str(), entry.item.variant->dest.c_str(),
-                entry.present ? "  [ok]" : "  [fetch]");
-    plan.push_back(std::move(entry));
-  }
-  if (missing_bytes == 0) {
+  std::printf("pull: recipe %s into %s (%s)\n", recipe.name.c_str(), parse::utf8_from_path(root).c_str(),
+              endpoint(os::env_var("HF_ENDPOINT")).c_str());
+  std::uint64_t missing = 0;
+  const std::vector<Plan> plan = build_plan(recipe, cli, root, missing);
+  if (missing == 0) {
     std::printf("pull: all %zu files already present, nothing to fetch\n  license: %s (%s)\n", plan.size(),
                 recipe.license_name.c_str(), recipe.license_url.c_str());
     return 0;
   }
-  std::printf("  total to fetch: %s\n  license: %s (%s)\n", human_bytes(missing_bytes).c_str(), recipe.license_name.c_str(),
+  std::printf("  to fetch: %s\n  license: %s (%s)\n", human_bytes(missing).c_str(), recipe.license_name.c_str(),
               recipe.license_url.c_str());
-  if (cli.offline || fetch::is_offline()) throw std::runtime_error("pull: --offline, but " + human_bytes(missing_bytes) + " of weights are missing");
-  if (!cli.yes && !confirm(missing_bytes))
+  if (cli.offline || fetch::is_offline())
+    throw std::runtime_error("pull: --offline, but " + human_bytes(missing) + " of weights are missing");
+  if (!cli.yes && !confirm(missing))
     throw std::runtime_error("pull: nothing downloaded; pass --yes to fetch without a prompt");
-  for (const Plan& entry : plan) {
-    if (entry.present) continue;
-    const Variant& variant = *entry.item.variant;
-    std::printf("pull: %s <- %s/%s\n", parse::utf8_from_path(entry.dest).c_str(), variant.repo.c_str(), variant.path.c_str());
-    std::fflush(stdout);
-    std::error_code ec;
-    fs::create_directories(entry.dest.parent_path(), ec);
-    fetch(variant, entry.dest);
-    const fs::path part = part_path(entry.dest);
-    const std::string actual = sha256_of_file(part);
-    if (actual != variant.sha256) {
-      fs::remove(part, ec);
-      throw std::runtime_error("pull: sha256 mismatch for " + parse::utf8_from_path(entry.dest) + "\n  expected " +
-                               variant.sha256 + "\n  actual   " + actual + "\n  the partial file was removed");
-    }
-    if (file_size_or_zero(part) != variant.bytes)
-      throw std::runtime_error("pull: " + parse::utf8_from_path(part) + " has the wrong byte count after the download");
-    os::atomic_replace(part, entry.dest);
-  }
-  std::printf("pull: done, %s installed under %s\n", human_bytes(missing_bytes).c_str(), parse::utf8_from_path(root).c_str());
+  execute_plan(plan, root, missing);
   return 0;
 }
 
-}
+}  // namespace tela::cli::pull

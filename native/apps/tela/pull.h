@@ -44,7 +44,10 @@ Item select(const Recipe& recipe, const Component& component, std::string_view f
 
 std::filesystem::path child_path(const std::filesystem::path& root, std::string_view dest);
 
-std::string sha256_of_file(const std::filesystem::path& file);
+// endpoint + sha256 guards.
+std::string endpoint(std::string_view raw);
+bool existing_matches(const Variant& variant, const std::filesystem::path& dest);
+void verify_part(const Variant& variant, const std::filesystem::path& part);
 
 std::string human_bytes(std::uint64_t bytes);
 
