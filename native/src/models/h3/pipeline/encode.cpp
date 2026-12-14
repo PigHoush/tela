@@ -599,9 +599,6 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
   }
   engine::inpaint::CanvasMedia cm;
   prepare_canvas(opts, s.eff_pack, s.eff, s.canvas, cm);
-  if (engine::extend_geometry_is_inherited(s.eff_pack) && !s.eff.width && !s.eff.height)
-    log("extend", std::format("geometry source={}x{} (pass --size to override)", s.eff_pack.extend_width,
-                              s.eff_pack.extend_height));
   if (s.canvas.active &&
       std::any_of(opts.guide_clips.begin(), opts.guide_clips.end(),
                   [](const engine::GuideClipSpec& gc) { return gc.mode == engine::AnchorMode::mask; }))
@@ -623,6 +620,11 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
       if (s.eff_pack.pins[i] >= 0) s.keyframes.pinned.push_back(sheets[i]);
   }
   s.geometry = engine::geometry(s.eff, s.eff_pack, s.keyframes.empty() ? nullptr : &s.keyframes);
+  // inherited branch only:
+  // no other branch can claim it
+  if (s.geometry.extend_canvas_inherited)
+    log("extend", std::format("geometry source={}x{} (pass --size to override)", s.geometry.width,
+                              s.geometry.height));
   if (s.eff_pack.is_lock_video) {
     if (!model.weights.has_audio)
       throw engine::ValidationError("dub: --dub is not supported on image-only checkpoints without audio", "dub");
