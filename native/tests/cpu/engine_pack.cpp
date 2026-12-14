@@ -1374,6 +1374,9 @@ int main() {
       engine::validate_mask_bridge_span(153, 39, 192, true);
       check::require(!check::error_of([] { engine::validate_mask_bridge_span(0, 22, 192, true); }).empty(),
                      "mask bridge with audio rejects non-(39+51k) length");
+      check::require(check::error_of([] { engine::validate_mask_bridge_span(7, 30, 192, false); })
+                             .find("1 or 5+17k") != std::string::npos,
+                     "the locked-length hint names the 1 or 5+17k grid instead of 'arbitrary lengths'");
       check::require(!check::error_of([] { engine::validate_mask_bridge_span(7, 22, 192, false); }).empty(),
                      "mask bridge rejects phase-shifted video offset");
 
