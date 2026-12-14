@@ -36,7 +36,6 @@ struct ScopedOffline {
 std::string sanitize_filename(std::string_view raw);
 ParsedUrl parse_url(std::string_view raw_url);
 
-// https-only curl config.
 bool is_https_url(std::string_view url) noexcept;
 std::string build_curl_config(std::string_view url, ParsedUrl::Host host);
 void download_to_part(std::string_view url, std::string_view display_url, ParsedUrl::Host host,

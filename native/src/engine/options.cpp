@@ -212,12 +212,11 @@ void apply_pair(Options& opts, std::string_view pair, RepeatState& seen) {
 std::vector<std::filesystem::path> preset_search_dirs(const std::filesystem::path& exe_dir) {
   namespace fs = std::filesystem;
   std::vector<fs::path> dirs;
-  if (!exe_dir.empty()) {
+  const fs::path root = exe_dir.empty() ? os::executable_dir() : exe_dir;
+  if (!root.empty()) {
     for (const char* rel : {"../presets", "presets", "../../presets", "../../native/presets"})
-      dirs.push_back(exe_dir / rel);
+      dirs.push_back(root / rel);
   }
-  dirs.emplace_back("native/presets");
-  dirs.emplace_back("presets");
 #ifdef TELA_ASSETS_DIR
   dirs.push_back(parse::path_from_utf8(TELA_ASSETS_DIR) / "../presets");
 #endif
@@ -508,6 +507,7 @@ std::filesystem::path find_data_file(std::string_view name, const std::filesyste
   namespace fs = std::filesystem;
   if (name.empty()) return {};
   if (name.find('/') != std::string_view::npos || name.find('\\') != std::string_view::npos) return {};
+  if (parse::has_drive_prefix(name)) return {};
   const fs::path file = parse::path_from_utf8(name);
   if (file.is_absolute() || file.has_root_name() || file.has_root_directory()) return {};
   std::error_code ec;

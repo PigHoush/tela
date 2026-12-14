@@ -4,12 +4,10 @@
 #include "core/fetch.h"
 #include "core/os.h"
 #include "core/parse.h"
-#include "core/sha256.h"
 #include "engine/options.h"
 
 #include <nlohmann/json.hpp>
 
-#include <cctype>
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
@@ -164,7 +162,7 @@ fs::path part_path(const fs::path& dest) {
 
 bool is_inside(const fs::path& base, const fs::path& target) {
   const fs::path relative = target.lexically_relative(base);
-  if (relative.empty()) return false;
+  if (relative.empty() || relative == ".") return false;
   for (const fs::path& part : relative)
     if (part == "..") return false;
   return true;
@@ -335,6 +333,8 @@ std::string endpoint(std::string_view raw) {
   std::string value(parse::trim(raw));
   if (value.empty()) return k_hf_default;
   while (value.size() > 1 && value.back() == '/') value.pop_back();
+  if (value.find_first_of(" \t?#") != std::string::npos)
+    throw std::runtime_error("pull: HF_ENDPOINT must not contain whitespace, '?' or '#', got '" + value + "'");
   if (!fetch::is_https_url(value))
     throw std::runtime_error("pull: HF_ENDPOINT must be a plain https:// URL without credentials or control characters, got '" +
                              value + "'");
@@ -377,8 +377,10 @@ std::string human_bytes(std::uint64_t bytes) {
 
 std::filesystem::path recipes_path() {
   if (const std::string env(parse::trim(os::env_var("TELA_RECIPES"))); !env.empty()) return parse::path_from_utf8(env);
-  const fs::path found = engine::find_data_file("recipes.json");
-  if (found.empty()) throw std::runtime_error("pull: recipes.json was not found next to the binary or under native/presets");
+  const fs::path found = engine::find_data_file("recipes.json", os::executable_dir());
+  if (found.empty())
+    throw std::runtime_error("pull: recipes.json was not found next to the binary (presets/) or under TELA_ASSETS_DIR; "
+                             "set TELA_RECIPES to point at it explicitly");
   return found;
 }
 

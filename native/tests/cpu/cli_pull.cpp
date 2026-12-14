@@ -2,6 +2,7 @@
 #include "pull.h"
 
 #include "core/fetch.h"
+#include "engine/options.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -246,6 +247,10 @@ int main() {
       const std::string message = error_of([&] { cli::pull::endpoint(bad); });
       require(message.find("https://") != std::string::npos, "endpoint refused: " + bad + " -> " + message);
     }
+    for (const std::string bad : {"https://mirror.example/a b", "https://mirror.example?raw=1", "https://mirror.example#frag"}) {
+      const std::string message = error_of([&] { cli::pull::endpoint(bad); });
+      require(message.find("must not contain") != std::string::npos, "query, fragment and whitespace refused: " + bad);
+    }
   });
 
   step("dest_safety", [] {
@@ -336,6 +341,36 @@ int main() {
     require(error_of([&] { cli::pull::verify_part(variant, wrong_sha); }).find("sha256 mismatch") != std::string::npos,
             "a wrong sha256 is refused");
     require(!fs::exists(wrong_sha), "a wrong-sha part is removed");
+  });
+
+  step("cwd_hijack", [] {
+    // A recipes.json planted in the working directory must never win over the exe-anchored search.
+    ScratchDir dir("cwd");
+    const fs::path hostile_presets = dir.dir / "presets" / "recipes.json";
+    const fs::path hostile_native = dir.dir / "native" / "presets" / "recipes.json";
+    fs::create_directories(hostile_presets.parent_path());
+    fs::create_directories(hostile_native.parent_path());
+    write_text(hostile_presets, R"({"recipes": {"hijack": {}}})");
+    write_text(hostile_native, R"({"recipes": {"hijack": {}}})");
+
+    const EnvGuard guard("TELA_RECIPES");
+    const fs::path previous = fs::current_path();
+    std::filesystem::path found;
+    bool thrown = false;
+    fs::current_path(dir.dir);
+    try {
+      found = cli::pull::recipes_path();
+    } catch (const std::exception&) {
+      thrown = true;
+    }
+    fs::current_path(previous);
+
+    const fs::path planted_presets = fs::weakly_canonical(hostile_presets);
+    const fs::path planted_native = fs::weakly_canonical(hostile_native);
+    auto planted = [&](const fs::path& candidate) { return candidate == planted_presets || candidate == planted_native; };
+    require(thrown || !planted(found), "recipes_path ignores ./presets and ./native/presets in the working directory");
+    require(!planted(engine::find_data_file("recipes.json")), "find_data_file ignores the working directory too");
+    require(engine::find_data_file("C:recipes.json", dir.dir / "bin").empty(), "a drive prefix is refused");
   });
 
   step("offline_refuses", [] {

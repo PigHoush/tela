@@ -44,7 +44,6 @@ Item select(const Recipe& recipe, const Component& component, std::string_view f
 
 std::filesystem::path child_path(const std::filesystem::path& root, std::string_view dest);
 
-// endpoint + sha256 guards.
 std::string endpoint(std::string_view raw);
 bool existing_matches(const Variant& variant, const std::filesystem::path& dest);
 void verify_part(const Variant& variant, const std::filesystem::path& part);
