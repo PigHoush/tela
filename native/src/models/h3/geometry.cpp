@@ -309,8 +309,8 @@ Geometry geometry(const tela_inputs& in, const PackSettings& settings, const Key
     g.width = in.width, g.height = in.height;
   } else if (extend_geometry_is_inherited(settings) && g.frames > 1 && guides.empty() && !has_first && !has_last &&
              pics.empty()) {
-    // An omitted --size/--megapixels under --extend keeps the clip's own canvas instead of rescaling it into
-    // the default megapixel budget, mirroring how --canvas and --dub inherit their source video.
+    // --extend keeps clip WxH
+    // not the megapixel budget (like --canvas/--dub)
     const auto snap = [](int v) {
       return std::max(k_canvas_multiple, int(std::nearbyint(double(v) / double(k_canvas_multiple))) * k_canvas_multiple);
     };
