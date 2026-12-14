@@ -160,7 +160,8 @@ struct PackSettings {
   double guide_megapixels = 0.23;
   bool has_explicit_guide_megapixels = false;
   bool has_explicit_megapixels = false;
-  // First --extend clip's native geometry, so an omitted --size can inherit it (0 = unset).
+  // First --extend clip WxH
+  // 0 = not probed yet
   int extend_width = 0, extend_height = 0;
   std::optional<double> sheet_megapixels;
   float visual_aug = 0.999f, audio_aug = 1.f;
@@ -283,7 +284,8 @@ void resolve_render_audio(tela_inputs& eff, PackSettings& pack, bool has_explici
                           bool has_canvas_audio_latent = false);
 
 Geometry geometry(const tela_inputs& inputs, const PackSettings& settings, const KeyframeInputs* keyframes = nullptr);
-// True when --extend may adopt the first clip's own canvas: a clip is known and no explicit canvas was asked for.
+// --extend may inherit WxH
+// without an explicit --size/--canvas
 inline bool extend_geometry_is_inherited(const PackSettings& settings) {
   return settings.extend_width > 0 && settings.extend_height > 0 && !settings.has_explicit_megapixels;
 }
