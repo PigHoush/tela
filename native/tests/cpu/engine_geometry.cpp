@@ -547,6 +547,15 @@ int main() {
 
         engine::PackSettings no_clip;
         check::require(!engine::extend_geometry_is_inherited(no_clip), "no extend clip leaves the default 0.92mp canvas");
+
+        const std::uint8_t sheet_px[12]{};
+        tela_inputs ref2va = in;
+        ref2va.sheet = sheet_px;
+        ref2va.sheet_width = 768, ref2va.sheet_height = 1024;
+        const engine::Geometry g_ref2va = engine::geometry(ref2va, s);
+        check::require(g_ref2va.width == 960 && g_ref2va.height == 544,
+                       "Ref2VA continuation (--extend + --ref sheet) keeps the clip canvas, not the sheet aspect");
+        check::require(g_ref2va.extend_canvas_inherited, "the inherited branch is recorded so the log stays truthful");
         std::printf("extend geometry inheritance: clip canvas adopted, 32-px snapped, explicit size/mp still win\n");
       }
     }
