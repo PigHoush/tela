@@ -1389,7 +1389,7 @@ int resolve_guide_frame_index(int frame_index, int total_frames, int guide_frame
 void validate_mask_bridge_span(int resolved_frame_index, int guide_frames, int total_frames, bool has_audio) {
   if (guide_frames < 5 || (guide_frames - 5) % 17 != 0)
     fail("extend: locked span requires frame length 5 + 17k (5, 22, 39, ...), got " +
-         std::to_string(guide_frames) + "; pass :soft for arbitrary lengths");
+         std::to_string(guide_frames) + "; pass :soft for 1 or 5+17k lengths and arbitrary :at=<idx> offsets");
   if (resolved_frame_index < 0 || resolved_frame_index + guide_frames > total_frames)
     fail("extend: locked span out of target range");
   if (resolved_frame_index % 17 != 0)
