@@ -72,7 +72,7 @@ void validate_video_encode(const VideoEncodeOptions& opt);
 int default_video_crf();
 
 Clip read_clip(const std::filesystem::path& video, int max_frames = 0, double target_fps = 24.0);
-// Stream metadata only (ffprobe): lets callers inherit a clip's geometry without decoding it.
+// ffprobe fields, no decode
 ClipProbe probe_clip(const std::filesystem::path& file);
 Picture read_picture(const std::filesystem::path& image);
 Pcm read_pcm(const std::filesystem::path& file);
