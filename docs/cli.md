@@ -198,11 +198,11 @@ tela doctor
 ```bash
 tela pull --list                                            # recipes, components, formats, sizes, dests, licenses
 tela pull ref2va --yes                                      # DiT + Qwen3-VL 32B + Video VAE + Audio VAE (51.53 GB)
-tela pull ref2va --quant dit=w4a8 --quant text=int4 --yes   # 4-bit variants, smaller VRAM/RAM footprint
+tela pull ref2va --quant dit=w4a8 --quant text=w4a8 --yes   # 4-bit variants, smaller VRAM/RAM footprint
 tela pull ref2va --offline                                  # verify installed files against sha256, no network
 ```
 
-A download lands at `<dest>.part` and only becomes `<dest>` once the sha256 and the byte count both match (atomic rename); a mismatch removes the partial file and prints expected vs. actual. `--models <dir>` overrides the write root (default `$TELA_MODELS`, else `~/.tela/models`) and `dest` can never escape it; `--yes` skips the confirmation prompt and is required when stdin is not a TTY. `HF_ENDPOINT` (for example `https://hf-mirror.com`) and `HF_TOKEN` cover mirrors and gated repos; `TELA_RECIPES` points at a different recipes file. `ref2va` ships today; the `huggingface-cli` commands above stay the complete manual list.
+A download lands at `<dest>.part` and only becomes `<dest>` once the sha256 and the byte count both match (atomic rename); a mismatch removes the partial file and prints expected vs. actual. Recipe variant names match the values `render --quant` accepts, so `text=w4a8` fetches the pre-quantized 14.73 GB encoder that `render --quant text=w4a8` loads, with no on-the-fly repack. `--models <dir>` overrides the write root (default `$TELA_MODELS`, else `~/.tela/models`) and `dest` can never escape it; `--yes` skips the confirmation prompt and is required when stdin is not a TTY. `HF_ENDPOINT` (for example `https://hf-mirror.com`) and `HF_TOKEN` cover mirrors and gated repos; `TELA_RECIPES` points at a different recipes file. `ref2va` ships today; the `huggingface-cli` commands above stay the complete manual list.
 
 ---
 
