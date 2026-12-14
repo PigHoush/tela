@@ -589,7 +589,8 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
   }
   for (const engine::GuideClipSpec& gc : opts.guide_clips) engine::check_file(gc.path, "extend");
   if (!opts.guide_clips.empty()) {
-    // --extend seeds the canvas from the first clip unless --size/--megapixels/--canvas ask for one.
+    // --extend canvas = clip 1
+    // unless --size/--megapixels/--canvas override
     const engine::ClipProbe probe = engine::probe_clip(opts.guide_clips.front().path);
     s.eff_pack.extend_width = probe.width, s.eff_pack.extend_height = probe.height;
   }
