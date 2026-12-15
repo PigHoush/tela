@@ -24,7 +24,8 @@ engine::Options parse_opts(std::initializer_list<std::string_view> pairs, engine
 
 void test_engine_option_keys() {
   for (const char* k : {"reset", "preset", "checkpoint", "models", "text-encoder", "tokenizer", "act-scales",
-                        "hessians", "capture-hessians", "lora", "format", "hadamard", "device", "encode-cache",
+                        "hessians", "capture-hessians", "lora", "format", "hadamard", "degrade-non-spd-hessian",
+                        "device", "encode-cache",
                         "preload-codecs", "vram-budget", "gpu-limit", "preview", "residency", "cfg", "prompt-neg",
                         "quant", "sampler", "steps", "megapixels", "cuda-graph"}) {
     require(engine::is_engine_option_key(k), std::string("expected engine key: ") + k);

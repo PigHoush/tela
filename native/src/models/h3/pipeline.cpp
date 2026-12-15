@@ -198,8 +198,8 @@ model::W4A4LoadOptions make_w4a4_opts(const model::Options& o, const fs::path& o
   return {.act_scales = o.act_scales, .hessians_dir = o.hessians, .adapter_overlay = overlay,
           .explicit_models_dir = o.has_explicit_models ? o.models : fs::path{}, .spill_dir = o.spill_dir,
           .vram_budget = o.vram_budget_bytes, .force_host_refiner = o.force_host_refiner,
-          .nvfp4_hadamard = o.is_nvfp4_hadamard, .on_calibrate = std::move(on_cal),
-          .dial_condition_bias = o.dial_condition_bias};
+          .nvfp4_hadamard = o.is_nvfp4_hadamard, .degrade_non_spd_hessian = o.degrade_non_spd_hessian,
+          .on_calibrate = std::move(on_cal), .dial_condition_bias = o.dial_condition_bias};
 }
 
 void build_default_knots(model::Options& options, const char* head_source = nullptr) {

@@ -92,6 +92,7 @@ struct Options {
   double megapixels = 0.0;
   linear::Format quantize_format = linear::Format::int4;
   bool is_nvfp4_hadamard = false;
+  bool degrade_non_spd_hessian = false;
   std::optional<plan::CudaGraph> cuda_graph;
   gpu::Overrides overrides;
   std::string text_quant;

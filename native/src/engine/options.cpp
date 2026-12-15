@@ -235,6 +235,10 @@ bool apply_option(Options& opts, std::string_view norm, std::string_view value, 
     opts.is_nvfp4_hadamard = named(norm, value, k_hadamard, ascii_lower(value));
     return true;
   }
+  if (norm == "degrade-non-spd-hessian") {
+    opts.degrade_non_spd_hessian = toggle(norm, value);
+    return true;
+  }
   if (norm == "device") {
     opts.device = number<int>(norm, value, value);
     if (opts.device < 0) fail(norm, value, "must be 0 or more");
@@ -349,6 +353,7 @@ std::span<const OptionDef> option_defs() noexcept {
       {"dial", OptionKind::model_asset, HttpPolicy::bare_model_id, OptionRole::none, "dials", true, false, true},
       {"format", OptionKind::text, HttpPolicy::deny},
       {"hadamard", OptionKind::flag, HttpPolicy::deny},
+      {"degrade-non-spd-hessian", OptionKind::flag, HttpPolicy::deny},
       {"device", OptionKind::integer, HttpPolicy::deny},
       {"encode-cache", OptionKind::flag, HttpPolicy::deny},
       {"preload-codecs", OptionKind::flag, HttpPolicy::deny},

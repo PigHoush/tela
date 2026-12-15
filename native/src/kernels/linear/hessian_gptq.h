@@ -9,9 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace tela::linear::hessian_gptq {
+
+struct NonSpdHessianError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 
 inline constexpr int k_default_rank = 32;
 inline constexpr int k_default_group_size = 256;

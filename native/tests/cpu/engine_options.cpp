@@ -151,6 +151,10 @@ void run() {
   const auto host = parse_eng({"refiner-residency=host"});
   require(model::parse(host).force_host_refiner && !model::parse(parse_eng({"reset=on"}, host)).force_host_refiner,
           "engine reset restores automatic refiner placement");
+  const engine::Options degrade = parse_eng({"degrade-non-spd-hessian=on"});
+  require(!engine::Options{}.degrade_non_spd_hessian && degrade.degrade_non_spd_hessian,
+          "non-SPD Hessian degradation is opt-in and off by default");
+  require(model::parse(degrade).degrade_non_spd_hessian, "H3 options inherit the non-SPD opt-in");
 
   const engine::Options univ = parse_eng({
       "checkpoint=model.safetensors",

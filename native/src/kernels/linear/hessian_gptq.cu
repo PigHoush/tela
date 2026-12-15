@@ -1136,7 +1136,7 @@ CholeskyResult Engine::cholesky_lower_f64(const double* h_dev, double* l_dev, in
       return CholeskyResult{.damping_used = damp};
     }
   }
-  throw std::runtime_error("hessian_gptq::cholesky_lower_f64: matrix not SPD after damping retries");
+  throw NonSpdHessianError("hessian_gptq::cholesky_lower_f64: matrix not SPD after damping retries");
 }
 
 CholeskyResult Engine::cholesky_upper_ul_f64(const double* h_dev, double* u_dev, int k, double base_damping,

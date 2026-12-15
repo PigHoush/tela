@@ -297,6 +297,7 @@ struct W4A4LoadOptions {
   std::size_t vram_budget = 0;
   bool force_host_refiner = false;
   bool nvfp4_hadamard = false;
+  bool degrade_non_spd_hessian = false;
   CalibrateProgress on_calibrate;
   std::vector<float> dial_condition_bias;
 };
