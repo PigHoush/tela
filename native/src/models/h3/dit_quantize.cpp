@@ -417,6 +417,8 @@ struct CalibSession {
   StagingBufs stage;
   std::optional<detail::HessianSource> hess_src;
   std::unique_ptr<linear::hessian_gptq::Engine> hess_eng;
+  // Layers exported through the DiagGPTQ path because their Full-Hessian solve failed (non-SPD).
+  int diag_fallbacks = 0;
   std::unique_ptr<linear::int4::Calibrator> int4_cal;
   bf16* d_x_rms = nullptr;
   float* d_tri_f32 = nullptr;
@@ -439,7 +441,10 @@ struct CalibSession {
       hess_src = detail::HessianSource::open(hess_dir);
       const int hr = cfg.is_nvfp4() ? std::max(cfg.max_rank, 32) : cfg.max_rank;
       hess_eng = std::make_unique<linear::hessian_gptq::Engine>(b.max_rows, b.max_cols, hr);
-    } else if (!cfg.is_nvfp4()) {
+    }
+    if (!cfg.is_nvfp4()) {
+      // Also required by the per-layer DiagGPTQ degradation in run_layer; without it a non-SPD
+      // Full-Hessian layer dereferences a null Calibrator instead of degrading.
       int4_cal = std::make_unique<linear::int4::Calibrator>(b.max_rows, b.max_cols, b.max_rank, cfg.int4_opts);
     }
   }
@@ -535,7 +540,19 @@ struct CalibSession {
     detail::load_folded_fp32(l, lin);
     const TensorView& act_v = expect_tensor(act_file, sp.key, Dtype::bf16, {sp.cols});
     detail::upload(l, d_x_rms, act_v.data, act_v.bytes);
-    return hess_eng ? calibrate_hessian(l, sp, out_mem, writer) : calibrate_fast(l, sp, layer_idx, out_mem, writer);
+    if (!hess_eng) return calibrate_fast(l, sp, layer_idx, out_mem, writer);
+    // A layer whose smoothed Hessian is not SPD (FP64 Cholesky damping exhausted) used to abort the whole
+    // export. Degrade that single layer to the DiagGPTQ path instead, and report it (see the summary at the
+    // end of export_self_contained) so a mixed export is never silent.
+    try {
+      return calibrate_hessian(l, sp, out_mem, writer);
+    } catch (const std::exception& e) {
+      gpu::sync_setup(l.stream);
+      ++diag_fallbacks;
+      warn("quantize", std::format("hessian layer '{}' not SPD ({}); exporting it with DiagGPTQ instead, {} layer(s) so far",
+                                   sp.key, e.what(), diag_fallbacks));
+      return calibrate_fast(l, sp, layer_idx, out_mem, writer);
+    }
   }
 };
 
@@ -707,10 +724,10 @@ void export_self_contained(quant::Format format, const std::filesystem::path& ch
 
   CalibSession session(cfg, quant::layer_bounds(specs), opts.hessians_dir, act_scales_path, false);
   std::size_t max_out_bytes = prefix.max_ref_bf16_bytes;
-  if (!cfg.use_hess) {
-    for (const quant::LinearSpec& sp : specs)
-      max_out_bytes = std::max(max_out_bytes, layer_weight_bytes(cfg, sp, sp.rank, cfg.group_size, true));
-  }
+  // A layer can degrade to the DiagGPTQ path mid-export (see run_layer), so the staging buffer has to fit
+  // that path even when the export runs Full-Hessian.
+  for (const quant::LinearSpec& sp : specs)
+    max_out_bytes = std::max(max_out_bytes, layer_weight_bytes(cfg, sp, sp.rank, cfg.group_size, true));
   Heap scratch;
   session.bind_scratch(l, scratch, prefix.max_value_bytes, prefix.max_stage_bytes, prefix.max_factor_bytes);
   void* d_out = max_out_bytes > 0 ? scratch.alloc(max_out_bytes, 256) : nullptr;
@@ -733,6 +750,9 @@ void export_self_contained(quant::Format format, const std::filesystem::path& ch
   writer.finish();
   const double secs = std::chrono::duration<double>(Clock::now() - t0).count();
   const double gib = double(std::filesystem::file_size(out_path)) / double(std::size_t(1) << 30);
+  if (session.diag_fallbacks > 0)
+    warn("quantize", std::format("{} of {} layers exported with DiagGPTQ instead of Full-Hessian (non-SPD Hessian)",
+                                 session.diag_fallbacks, specs.size()));
   log_export_summary(cfg, out_path, act_scales_path, stack, gib, secs);
 }
 
