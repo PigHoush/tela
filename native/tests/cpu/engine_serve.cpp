@@ -1290,6 +1290,45 @@ void test_extend_media_modifiers() {
           "HTTP resolve_media materializes the video upload and reattaches --extend modifiers");
 }
 
+void test_lora_http_option_policy() {
+  const engine::OptionDef* def = engine::find_option("lora", nullptr);
+  require(def != nullptr && def->http == engine::HttpPolicy::bare_model_id && def->repeatable,
+          "lora is registered over HTTP as a repeatable bare model id, matching serve.md");
+
+  const TempDir tmp("tela_lora_http");
+  cli::ScopedTempFiles temps;
+  const cli::MediaResolver resolver{cli::SpecPolicy::http_upload, tmp.dir, &temps};
+
+  for (const char* cleared : {"none", "off"}) {
+    cli::RenderSpec spec;
+    cli::apply_spec_field(spec, "lora", cleared, cli::SpecPolicy::http_upload, nullptr, &resolver);
+    require(spec.options.size() == 1 && spec.options[0] == std::string("lora=") + cleared,
+            std::string("HTTP lora=") + cleared + " clears the startup LoRA stack");
+  }
+
+  cli::RenderSpec spec;
+  cli::apply_spec_field(spec, "lora", "style_boost.safetensors:0.8:branch", cli::SpecPolicy::http_upload, nullptr,
+                        &resolver);
+  require(spec.options.size() == 1 && spec.options[0] == "lora=style_boost.safetensors:0.8:branch",
+          "HTTP lora keeps a bare file name plus strength/branch suffixes");
+  cli::apply_spec_field(spec, "lora", "detail_pass.safetensors:0.5:fold", cli::SpecPolicy::http_upload, nullptr,
+                        &resolver);
+  require(spec.options.size() == 2, "HTTP lora is repeatable, so a second entry appends instead of replacing");
+
+  for (const char* bad : {"../evil.safetensors", "/etc/evil.safetensors", "C:\\evil.safetensors",
+                          "sub/dir/lora.safetensors"}) {
+    bool threw = false;
+    try {
+      cli::RenderSpec bad_spec;
+      cli::apply_spec_field(bad_spec, "lora", bad, cli::SpecPolicy::http_upload, nullptr, &resolver);
+    } catch (const cli::BadRequest& e) {
+      threw = e.status == 400 &&
+              std::string_view(e.what()).find("bare model identifier") != std::string_view::npos;
+    }
+    require(threw, std::string("HTTP lora=") + bad + " is rejected as a non-bare model id");
+  }
+}
+
 void test_structured_refs_inpaint_and_refmods() {
   const check::ScratchDir td("serve_parity_137");
   const fs::path rm_dir = td.dir / "refmods";
@@ -2335,6 +2374,7 @@ int main() {
   return check::run("engine_serve", [] {
     test_canvas_upload_suffix();
     test_extend_media_modifiers();
+    test_lora_http_option_policy();
     test_canvas_upload_preflight();
     test_option_schema_completeness();
     test_openai_error_envelope_and_wire_http();

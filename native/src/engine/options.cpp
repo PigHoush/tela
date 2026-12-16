@@ -373,7 +373,7 @@ std::span<const OptionDef> option_defs() noexcept {
       {"act-scales", OptionKind::host_path, HttpPolicy::deny},
       {"hessians", OptionKind::host_path, HttpPolicy::deny},
       {"capture-hessians", OptionKind::host_path, HttpPolicy::deny},
-      {"lora", OptionKind::model_asset, HttpPolicy::deny, OptionRole::none, "loras", true},
+      {"lora", OptionKind::model_asset, HttpPolicy::bare_model_id, OptionRole::none, "loras", true},
       {"dial", OptionKind::model_asset, HttpPolicy::bare_model_id, OptionRole::none, "dials", true, false, true},
       {"spectral", OptionKind::flag, HttpPolicy::allow},
       {"format", OptionKind::text, HttpPolicy::deny},
