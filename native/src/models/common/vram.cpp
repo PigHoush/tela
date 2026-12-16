@@ -11,9 +11,12 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -181,6 +184,35 @@ bool cached_device_flag(int device, cudaDeviceAttr attr, bool match_nonzero,
   return result;
 }
 
+}
+
+namespace {
+
+// `TELA_WDDM_FLOOR_MB` override for the WDDM reserve: unset keeps the tiered defaults,
+// `0` (or any non-positive value) drops the floor, a positive value is MiB reserved everywhere.
+std::optional<std::size_t> wddm_floor_env_bytes() noexcept {
+  std::string raw = os::env_var("TELA_WDDM_FLOOR_MB");
+  const auto is_space = [](char c) { return c == ' ' || c == '\t'; };
+  while (!raw.empty() && is_space(raw.front())) raw.erase(raw.begin());
+  while (!raw.empty() && is_space(raw.back())) raw.pop_back();
+  if (raw.empty()) return std::nullopt;
+  char* end = nullptr;
+  const long long mb = std::strtoll(raw.c_str(), &end, 10);
+  if (end == raw.c_str() || *end != 0) return std::nullopt;
+  if (mb <= 0) return std::size_t(0);
+  constexpr std::size_t k_max_mb = std::numeric_limits<std::size_t>::max() >> 20;
+  if (static_cast<std::size_t>(mb) >= k_max_mb) return std::numeric_limits<std::size_t>::max();
+  return static_cast<std::size_t>(mb) << 20;
+}
+
+}
+
+std::size_t wddm_floor_bytes(std::size_t tier_bytes) noexcept {
+  if (const std::optional<std::size_t> override_bytes = wddm_floor_env_bytes()) return *override_bytes;
+  if (tier_bytes >= k_wddm_tier_high_bytes) return k_wddm_floor_high_bytes;
+  if (tier_bytes >= k_wddm_tier_mid_bytes) return k_wddm_floor_mid_bytes;
+  if (tier_bytes >= k_wddm_tier_low_bytes) return k_wddm_floor_low_bytes;
+  return k_wddm_floor_min_bytes;
 }
 
 std::size_t usable_bytes(int device, std::size_t owned_bytes, std::size_t cap_bytes, std::size_t fixed_bytes) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -13,6 +14,21 @@ namespace vram = tela::vram;
 
 constexpr std::size_t MiB = std::size_t(1) << 20;
 constexpr std::size_t GiB = std::size_t(1) << 30;
+
+struct ScopedEnv {
+  ScopedEnv(const char* name, const char* value) : name_(name), prev_(tela::os::env_var(name)) {
+    if (value) tela::os::set_env(name, value);
+    else tela::os::unset_env(name);
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+  ~ScopedEnv() {
+    if (prev_.empty()) tela::os::unset_env(name_.c_str());
+    else tela::os::set_env(name_.c_str(), prev_.c_str());
+  }
+  std::string name_;
+  std::string prev_;
+};
 
 void check_safety_curve() {
   require(vram::safety_bytes(0) == vram::k_min_safety_bytes, "safety min clamp at 0");
@@ -267,6 +283,42 @@ void check_wddm_safety_tiers_and_budgets() {
   }
 }
 
+void check_wddm_floor_env_override() {
+  require(vram::wddm_floor_bytes(24 * GiB) == 1280 * MiB, "unset TELA_WDDM_FLOOR_MB keeps the 24 GiB tier floor");
+
+  {
+    ScopedEnv off("TELA_WDDM_FLOOR_MB", "0");
+    require(vram::safety_bytes(24 * GiB, true) == 512 * MiB,
+            "TELA_WDDM_FLOOR_MB=0 falls back to the Linux-style raw/16 clamp");
+    require(vram::budget_from_raw(24 * GiB, true) == 24 * GiB - 512 * MiB, "opt-out budget_from_raw 24 GiB");
+    require(vram::usable_from_free(19500 * MiB, 19500 * MiB, true, 0, 0, 0, true, 24 * GiB) ==
+                19500 * MiB - 512 * MiB,
+            "opt-out restores the pre-floor budget on a 24 GiB WDDM card");
+  }
+
+  {
+    ScopedEnv pinned("TELA_WDDM_FLOOR_MB", "640");
+    require(vram::wddm_floor_bytes(4 * GiB) == 640 * MiB, "explicit floor applies to the low tier");
+    require(vram::wddm_floor_bytes(24 * GiB) == 640 * MiB, "explicit floor applies to the high tier");
+    require(vram::usable_from_free(19500 * MiB, 19500 * MiB, true, 0, 0, 0, true, 24 * GiB) ==
+                19500 * MiB - 640 * MiB,
+            "explicit floor reaches usable_from_free");
+  }
+
+  {
+    ScopedEnv junk("TELA_WDDM_FLOOR_MB", "12gb");
+    require(vram::wddm_floor_bytes(24 * GiB) == 1280 * MiB, "unparsable override keeps the tier defaults");
+  }
+
+  {
+    ScopedEnv negative("TELA_WDDM_FLOOR_MB", "-1");
+    require(vram::safety_bytes(24 * GiB, true) == 512 * MiB, "non-positive override drops the floor");
+  }
+
+  require(vram::safety_bytes(24 * GiB, true) == 1280 * MiB, "tier floor restored once the override is cleared");
+  require(vram::safety_bytes(24 * GiB, false) == vram::k_max_safety_bytes, "non-WDDM path ignores the override");
+}
+
 }
 
 int main() {
@@ -281,5 +333,6 @@ int main() {
     check_sat_sub_and_budget_from_raw();
     check_usable_from_free_wddm_clamp();
     check_wddm_safety_tiers_and_budgets();
+    check_wddm_floor_env_override();
   });
 }

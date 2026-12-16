@@ -24,17 +24,19 @@ constexpr std::size_t sat_add(std::size_t a, std::size_t b) noexcept {
   return a > std::numeric_limits<std::size_t>::max() - b ? std::numeric_limits<std::size_t>::max() : a + b;
 }
 constexpr std::size_t sat_sub(std::size_t a, std::size_t b) noexcept { return a > b ? a - b : 0; }
-constexpr std::size_t safety_bytes(std::size_t raw, bool is_wddm = false) noexcept {
+// Resolves the WDDM reserve for one tier. `TELA_WDDM_FLOOR_MB` overrides the tier table at
+// runtime: `0` disables the floor (Linux-style `raw/16` clamp), a positive value reserves that
+// many MiB on every tier, anything unparsable keeps the tiered defaults.
+std::size_t wddm_floor_bytes(std::size_t tier_bytes) noexcept;
+inline std::size_t safety_bytes(std::size_t raw, bool is_wddm = false) noexcept {
   if (!is_wddm) return std::clamp(raw / 16, k_min_safety_bytes, k_max_safety_bytes);
-  if (raw >= k_wddm_tier_high_bytes) return k_wddm_floor_high_bytes;
-  if (raw >= k_wddm_tier_mid_bytes) return k_wddm_floor_mid_bytes;
-  if (raw >= k_wddm_tier_low_bytes) return k_wddm_floor_low_bytes;
-  return k_wddm_floor_min_bytes;
+  if (const std::size_t floor_bytes = wddm_floor_bytes(raw); floor_bytes > 0) return floor_bytes;
+  return std::clamp(raw / 16, k_min_safety_bytes, k_max_safety_bytes);
 }
-constexpr std::size_t budget_from_raw(std::size_t raw, bool is_wddm = false) noexcept {
+inline std::size_t budget_from_raw(std::size_t raw, bool is_wddm = false) noexcept {
   return sat_sub(raw, safety_bytes(raw, is_wddm));
 }
-constexpr std::size_t usable_from_free(std::size_t cuda_free_bytes, std::size_t nvml_free_bytes, bool has_nvml_free,
+inline std::size_t usable_from_free(std::size_t cuda_free_bytes, std::size_t nvml_free_bytes, bool has_nvml_free,
                                        std::size_t owned_bytes, std::size_t cap_bytes,
                                        std::size_t fixed_bytes = 0, bool is_wddm = false,
                                        std::size_t total_bytes = 0) noexcept {

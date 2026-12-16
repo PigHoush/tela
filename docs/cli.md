@@ -1191,6 +1191,7 @@ Explicit CLI flags override environment variables.
 | `TELA_RAM_BUDGET` | physical RAM | Same as `--ram-budget`: host-RAM ceiling for residency planning, e.g. `16gb` or `7230mb`. When unset, the legacy `H3_HOST_RAM_MB` override still applies |
 | `TELA_SPILL_DIR` | `$TELA_CACHE/spill` | Same as `--spill-dir`: where `disk`-tier weight blocks are streamed |
 | `H3_HOST_PIN_LIMIT_MB` | `min(75% RAM, RAM - 4 GB)` on Linux, `min(50% RAM, RAM - 4 GB)` on Windows, `50% RAM` when RAM is `4 GB` or less | Override pinned host-memory ceiling in MiB for Qwen3-VL weights and host-pinned rings. |
+| `TELA_WDDM_FLOOR_MB` | tiered: 448 MiB below 5.5 GiB, 640 MiB to 9.5 GiB, 960 MiB to 15 GiB, 1280 MiB above | WDDM-only VRAM reserve deducted from `cudaMemGetInfo`/NVML free memory. `0` drops the floor and falls back to the Linux `raw/16` clamp (128–512 MiB) so a card that used to pin every DiT block keeps `resident` residency, its CUDA graph, and the faster DiT step; a positive value reserves that many MiB on every tier. Ignored on Linux, TCC, and unified-memory devices. |
 | `H3_CODEC_FFMPEG` | `$H3_DATA/tools/ffmpeg-7.0.2` → `ffmpeg` | Explicit path to pinned FFmpeg 7.0.2 binary for reproducible CodecOPSD x264 motion vectors. |
 | `H3_DATA` | unset | Optional auxiliary tools and test fixtures root. |
 
