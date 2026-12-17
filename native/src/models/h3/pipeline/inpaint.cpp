@@ -131,13 +131,18 @@ void check_canvas_options(const model::Options& opts) {
       throw engine::ValidationError("inpaint: --mask and --facefix require --canvas <image|video>",
                                     !opts.mask.empty() ? "mask" : "facefix");
     if (opts.pack.denoise < 1.f - 1e-6f)
-      throw engine::ValidationError("inpaint: --denoise < 1.0 requires --canvas", "denoise");
+      throw engine::ValidationError(
+          "inpaint: --denoise < 1.0 requires --canvas; a two-stage refine takes the denoise on "
+          "--latent-upscaler <ckpt>:denoise=<d>",
+          "denoise");
     return;
   }
   engine::check_file(opts.canvas, "canvas");
   if ((!opts.mask.empty() || opts.pack.is_facefix) && is_latent_canvas_path(opts.canvas))
-    throw engine::ValidationError("inpaint: latent --canvas cannot be combined with --mask or --facefix",
-                                  !opts.mask.empty() ? "mask" : "facefix");
+    throw engine::ValidationError(
+        "inpaint: latent --canvas cannot be combined with --mask or --facefix; masked edits need a "
+        "still or video --canvas",
+        !opts.mask.empty() ? "mask" : "facefix");
   if (!opts.mask.empty()) engine::check_file(opts.mask.path, "mask");
   if (opts.pack.is_facefix) {
     if (opts.mask.empty())

@@ -194,6 +194,7 @@ void test_latent_canvas_rejections() {
     check::require(check::error_of([&] { pipeline::check_canvas_options(opts); }).find("cannot be combined") !=
                        std::string::npos, "latent canvas preflight rejects " + param);
     rejects("cannot be combined");
+    rejects("still or video --canvas");
   }
   opts.pack.is_facefix = false;
   std::filesystem::resize_file(opts.canvas, std::filesystem::file_size(opts.canvas) - 1);

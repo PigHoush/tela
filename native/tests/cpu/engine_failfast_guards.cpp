@@ -112,6 +112,7 @@ void test_validate_matrix(const engine::Family& fam, const TempDir& tmp) {
       {"mask without canvas", {mask}, "--canvas"},
       {"facefix without canvas", {"facefix=on"}, "--canvas"},
       {"denoise<1 without canvas", {"denoise=0.5"}, "--canvas"},
+      {"denoise<1 without canvas hint", {"denoise=0.5"}, "latent-upscaler"},
       {"canvas+facefix without mask", {canvas, "facefix=on"}, "--mask"},
       {"facefix + first-frame", {canvas, mask, "facefix=on", ff}, "--facefix"},
       {"facefix + last-frame", {canvas, mask, "facefix=on", lf}, "--facefix"},
