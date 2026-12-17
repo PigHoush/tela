@@ -259,6 +259,25 @@ void test_dit_graph_streaming_and_lora() {
   }
 
   {
+    // A served second request keeps the DiT parked, so the pipeline must see the pending restore and
+    // release the text encoder before the plan is mapped again.
+    Ideogram4Dit dit_park;
+    dit_park.load(st_owner, arch, linear::Format::int8, {}, 0, dir, st.get());
+    require(!dit_park.is_parked(), "loaded DiT reports no park");
+    require(dit_park.restore_bytes() == 0, "resident DiT has nothing to restore");
+    const std::size_t mapped_bytes = dit_park.vram_mapped_bytes();
+    require(dit_park.free_vram(st.get()), "free_vram parks a resident DiT");
+    require(dit_park.is_parked(), "parked DiT reports the park");
+    const std::size_t pending_bytes = dit_park.restore_bytes();
+    require(pending_bytes > 0, "parked DiT reports pending restore bytes");
+    require(pending_bytes <= mapped_bytes, "pending restore bytes stay within the mapped plan");
+    CondSpec park_cond{llm_h.data(), 12, nullptr, 0, {}, 4, 4};
+    dit_park.prepare_conditioning(park_cond, st.get());
+    require(!dit_park.is_parked(), "conditioning restores the parked DiT");
+    require(dit_park.restore_bytes() == 0, "restore clears the pending bytes");
+  }
+
+  {
     std::size_t free_before = 0, total_vram = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_before, &total_vram));
     {

@@ -142,6 +142,9 @@ class Ideogram4Dit {
   linear::Format format() const noexcept { return format_; }
   int resident_blocks() const noexcept { return resident_blocks_; }
   int ring_slots() const noexcept { return ring_slots_; }
+  bool is_parked() const noexcept { return loaded_ && (parked_ || heap_.is_parked()); }
+  // Pending restore bytes.
+  std::size_t restore_bytes() const noexcept;
   std::uint64_t lora_generation() const noexcept { return lora_generation_; }
   const float* latent_shift_dev() const noexcept { return fixed_.latent_shift; }
   const float* latent_scale_dev() const noexcept { return fixed_.latent_scale; }

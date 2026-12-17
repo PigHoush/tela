@@ -178,6 +178,15 @@ void Ideogram4Dit::release_vram() noexcept {
   parked_ = false;
 }
 
+std::size_t Ideogram4Dit::restore_bytes() const noexcept {
+  if (!is_parked()) return 0;
+  const std::size_t keep = (resident_blocks_ >= arch_.num_layers)
+                               ? heap_.used()
+                               : blocks_[static_cast<std::size_t>(resident_blocks_)].heap_offset;
+  const std::size_t mapped = heap_.mapped();
+  return keep > mapped ? keep - mapped : 0;
+}
+
 void Ideogram4Dit::ensure_restored(cudaStream_t stream) {
   TELA_CHECK(loaded_, "ideogram4 dit: weights are not loaded");
   if (!parked_ && !heap_.is_parked()) return;

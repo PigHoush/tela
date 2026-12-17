@@ -564,6 +564,7 @@ class Ideogram4Pipeline final : public engine::Pipeline {
       auto dit_st = std::make_shared<const Safetensors>(ckpt_path_);
       dit_.load(dit_st, arch_, target_format_, loras_, vram_budget_bytes_, spill_dir_, stream);
     }
+    make_room_for_dit();
 
     const std::vector<float> schedule = logit_normal_schedule(gen_h, gen_w, steps);
     std::vector<float> step_ts(static_cast<std::size_t>(steps));
@@ -727,6 +728,22 @@ class Ideogram4Pipeline final : public engine::Pipeline {
   }
 
  private:
+  // A parked DiT re-maps its whole resident plan on the next render (ensure_restored), so the text
+  // encoder has to release its weights first; a fresh load already does that at the call site below.
+  void make_room_for_dit() {
+    if (!dit_.is_parked()) return;
+    const std::size_t need = dit_.restore_bytes();
+    if (need == 0) return;
+    constexpr std::size_t k_workspace_slack_bytes = std::size_t(2) << 30;
+    const std::size_t usable = vram::usable_bytes_or_fallback(device_, 0, vram_budget_bytes_);
+    if (usable >= vram::sat_add(need, k_workspace_slack_bytes)) return;
+    if (!text_enc_ || text_encoder::vram_bytes(*text_enc_) == 0) return;
+    text_encoder::release_vram(*text_enc_);
+    ++aux_evictions_;
+    perf::state().record_text_eviction();
+    perf::state().note("text_evict", "dit_restore");
+  }
+
   void release_vram_impl() noexcept {
     gpu::NothrowDeviceGuard dg(device_);
     dit_.release_vram();
