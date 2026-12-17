@@ -202,6 +202,20 @@ void test_validation_guards_and_http_policy() {
   check_ok({"latent-upscaler=up.safetensors:2+1:split=0.72", "steps=3"},
            "lu 2+1:split=0.72 with matching --steps 3 (empty pack.knots)");
   check_ok({"latent-upscaler=up.safetensors:6+2", "steps=8"}, "lu 6+2 with matching --steps 8");
+  TempDir lock_dir("lu_canvas_lock");
+  std::ofstream(lock_dir.dir / "c.mp4") << "x";
+  std::ofstream(lock_dir.dir / "m.mp4") << "x";
+  const std::string lock_canvas = "canvas=" + (lock_dir.dir / "c.mp4").string();
+  const std::string lock_mask = "mask=" + (lock_dir.dir / "m.mp4").string();
+  check_ok({"latent-upscaler=up.safetensors:2+1", "steps=3", lock_canvas, lock_mask},
+           "lu split accepts a media --canvas with --mask");
+  check_ok({"latent-upscaler=up.safetensors:denoise=0.45", "steps=4", lock_canvas, lock_mask},
+           "lu refine accepts a media --canvas with --mask");
+  check_err({"latent-upscaler=up.safetensors:x2", lock_canvas, lock_mask}, "lu upscale_only + canvas/mask");
+  check_err({"latent-upscaler=up.safetensors:2+1", "steps=3", lock_canvas}, "lu split + canvas without mask");
+  check_err({"latent-upscaler=up.safetensors:2+1", "steps=3", lock_mask}, "lu split + mask without canvas");
+  check_err({"latent-upscaler=up.safetensors:2+1", "steps=3", "canvas=c.safetensors", lock_mask},
+            "lu split + latent canvas + mask");
   {
     const std::vector<std::string_view> v = {"latent-upscaler=up.safetensors:6+2", "steps=8"};
     const engine::Options common = engine::parse(v);
@@ -514,6 +528,29 @@ void test_stage2_geometry_sheet_mp_and_audio_resolve() {
   }
 }
 
+void test_stage2_canvas_lock_blend() {
+  constexpr std::size_t n = 8;
+  std::vector<float> lifted(n), canvas(n), mask(n, 0.f);
+  for (std::size_t i = 0; i < n; ++i) {
+    lifted[i] = 1.f + float(i);
+    canvas[i] = -1.f - float(i);
+  }
+  mask[0] = 1.f;
+  mask[1] = 0.5f;
+  const std::vector<float> out = models::h3::blend_canvas_lock(lifted, canvas, mask);
+  require(out.size() == n, "blend keeps the latent shape");
+  require(out[0] == lifted[0] && out[5] == canvas[5],
+          "mask 1 keeps the lifted latent, mask 0 restores the full-resolution canvas latent");
+  require(std::abs(out[1] - (lifted[1] * 0.5f + canvas[1] * 0.5f)) < 1e-6f, "soft mask blends both sides");
+  require(std::all_of(out.begin() + 2, out.begin() + 6, [&](float v) { return v < 0.f; }),
+          "keep region comes from the canvas latent");
+  require(!error_of([] {
+            (void)models::h3::blend_canvas_lock(std::vector<float>(2, 0.f), std::vector<float>(3, 0.f),
+                                                std::vector<float>(3, 0.f));
+          }).empty(),
+          "blend rejects mismatched latent and mask sizes");
+}
+
 void test_vram_planner_and_c_api_null_guards() {
   model::LatentUpscalerConfig cfg{};
   cfg.in_channels = 24;
@@ -596,6 +633,7 @@ int main() {
   test_validation_guards_and_http_policy();
   test_probe_slab_schedule_and_audio_math();
   test_stage2_geometry_sheet_mp_and_audio_resolve();
+  test_stage2_canvas_lock_blend();
   test_vram_planner_and_c_api_null_guards();
   return 0;
 }
