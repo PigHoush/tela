@@ -1,6 +1,6 @@
 {
   "$schema": "tela-recipes/v1",
-  "note": "Dest paths are relative to the models root and must stay inside it. sha256 is the upstream Hugging Face LFS oid (plain SHA-256 of the file bytes).",
+  "note": "Dest paths are relative to the models root and must stay inside it. sha256 is the upstream Hugging Face LFS oid (plain SHA-256 of the file bytes). Each variant may pin an optional rev (branch, tag or commit); it defaults to main and selects the /resolve/<rev>/<path> URL.",
   "recipes": {
     "ref2va": {
       "description": "MiniMax-H3 Ref2VA core stack: DiT, Qwen3-VL 32B text encoder, Video VAE, BigVGAN Audio VAE.",
@@ -24,10 +24,11 @@
             {
               "format": "w4a8",
               "repo": "sfumato-ai/MiniMax-H3-INT4",
+              "rev": "8d84e5ea06fcb341efb78478c2f5a947452f34d9",
               "path": "dit/minimax-h3-ref2va-int4.safetensors",
               "dest": "diffusion_models/minimax-h3-ref2va-int4.safetensors",
-              "bytes": 11773628456,
-              "sha256": "158ea7d687b3d91a71a99eb6ebbac342b11a651d8c34481331be88ecac69d7ea"
+              "bytes": 11773627872,
+              "sha256": "f058e417066074ff6d523c7ccfc839a5766b7721a78629d539b4881b71acff17"
             },
             {
               "format": "bf16",

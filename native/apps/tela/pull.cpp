@@ -87,6 +87,12 @@ Variant parse_variant(const json& obj, const std::string& where) {
   v.format = need_string(obj, "format", where);
   v.repo = need_string(obj, "repo", where);
   require_repo(v.repo, where);
+  if (obj.contains("rev")) {
+    v.rev = need_string(obj, "rev", where);
+    if (!is_path_segment(v.rev))
+      throw std::runtime_error("pull: " + where + ".rev must be a single commit/tag name of [A-Za-z0-9._+-], got '" +
+                               v.rev + "'");
+  }
   v.path = need_string(obj, "path", where);
   require_remote_path(v.path, where);
   v.dest = need_string(obj, "dest", where);
@@ -270,8 +276,7 @@ void download(const Variant& variant, const fs::path& dest) {
   if (!ec && status.type() != fs::file_type::not_found && !fs::is_regular_file(status))
     throw std::runtime_error("pull: " + parse::utf8_from_path(part) +
                              " exists but is not a regular file; remove it to re-download");
-  const std::string url =
-      endpoint(os::env_var("HF_ENDPOINT")) + "/" + variant.repo + "/resolve/main/" + variant.path + "?download=true";
+  const std::string url = variant_url(os::env_var("HF_ENDPOINT"), variant);
   fetch::download_to_part(url, variant.repo + "/" + variant.path, fetch::ParsedUrl::Host::huggingface, part);
 }
 
@@ -339,6 +344,10 @@ std::string endpoint(std::string_view raw) {
     throw std::runtime_error("pull: HF_ENDPOINT must be a plain https:// URL without credentials or control characters, got '" +
                              value + "'");
   return value;
+}
+
+std::string variant_url(std::string_view endpoint_root, const Variant& v) {
+  return endpoint(endpoint_root) + "/" + v.repo + "/resolve/" + v.rev + "/" + v.path + "?download=true";
 }
 
 std::filesystem::path child_path(const std::filesystem::path& root, std::string_view dest) {

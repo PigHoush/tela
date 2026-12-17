@@ -118,6 +118,30 @@ int main() {
             "unknown recipe lists the known names");
   });
 
+  step("recipe_rev", [] {
+    const std::vector<Recipe> defaults = cli::pull::parse_recipes(hashed_fixture());
+    require(defaults[0].components[0].variants[0].rev == "main", "rev defaults to main");
+    const std::string pinned_sha = "8d84e5ea06fcb341efb78478c2f5a947452f34d9";
+    std::string pinned = replaced(hashed_fixture(), "\"path\": \"text/int8.safetensors\"",
+                                  "\"rev\": \"" + pinned_sha + "\", \"path\": \"text/int8.safetensors\"");
+    const std::vector<Recipe> pinned_recipes = cli::pull::parse_recipes(pinned);
+    require(pinned_recipes[0].components[1].variants[0].rev == pinned_sha, "an explicit rev is kept");
+    Variant v;
+    v.repo = "org/repo";
+    v.path = "dit/x.safetensors";
+    require(cli::pull::variant_url("", v) ==
+                "https://huggingface.co/org/repo/resolve/main/dit/x.safetensors?download=true",
+            "the default rev builds /resolve/main/");
+    v.rev = "deadbeef";
+    require(cli::pull::variant_url("https://hf.example", v) ==
+                "https://hf.example/org/repo/resolve/deadbeef/dit/x.safetensors?download=true",
+            "a pinned rev builds /resolve/<rev>/");
+    std::string bad = replaced(hashed_fixture(), "\"path\": \"dit/int8.safetensors\"",
+                               "\"rev\": \"main/../x\", \"path\": \"dit/int8.safetensors\"");
+    require(error_of([&] { cli::pull::parse_recipes(bad); }).find(".rev") != std::string::npos,
+            "a rev with separators is rejected");
+  });
+
   step("parse_rejects", [] {
     require(error_of([] { cli::pull::parse_recipes("{oops}"); }).find("not valid JSON") != std::string::npos, "bad json");
     require(error_of([] { cli::pull::parse_recipes("{}"); }).find("recipes") != std::string::npos, "no recipes map");
