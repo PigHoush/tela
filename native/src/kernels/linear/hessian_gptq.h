@@ -35,6 +35,7 @@ struct Int4Config {
   bool group_actorder = true;
   bool compute_baseline = true;
   std::vector<float> clip_ratios = {0.76f, 0.80f, 0.84f, 0.87f, 0.90f, 0.92f, 0.94f, 0.96f, 0.98f, 1.00f};
+  bool fp64_hessian = false;
 };
 
 struct Int4LayerOut {
@@ -46,6 +47,7 @@ struct Int4LayerOut {
   double baseline_rtn_rel_err = 0.0;
   double final_rel_err = 0.0;
   std::vector<double> iter_rel_errs;
+  int hessian_factor_mode = 0;
 };
 
 struct Nvfp4Config {
@@ -120,7 +122,10 @@ class Engine {
   bool factor_ul_inv_f32(const float* h_damped_f32, float* u_out_f32, float* uinv_out_f32, int k, cudaStream_t stream);
   void prepare_hessian_and_w(const float* w_dev, const __nv_bfloat16* x_rms_dev, const double* h_dev, int n, int k,
                              int grp, double damping, float smooth_alpha, float smooth_min, float smooth_max,
-                             bool use_smooth, bool hadamard, bool group_actorder, cudaStream_t stream);
+                             bool use_smooth, bool hadamard, bool group_actorder, bool fp64_hessian,
+                             cudaStream_t stream);
+  void factor_from_h_f64(const double* h_dev, int k, int grp, double damping, bool hadamard, bool group_actorder,
+                         cudaStream_t stream);
   bool run_nvfp4_gptq_pass(int n, int k, int rank, float s2, cudaStream_t stream);
   double compute_ref_norm_rp(int n, int k, float* w_amax_out, cudaStream_t stream);
   std::vector<__nv_bfloat16> download_smooth_scale(int k, cudaStream_t stream);
@@ -135,6 +140,7 @@ class Engine {
   int max_k_ = 0;
   int max_rank_ = 0;
   int max_q_ = 0;
+  int last_factor_mode_ = 0;
   std::size_t blas_ws_bytes_ = 0;
 
   Arena arena_;

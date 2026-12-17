@@ -1494,6 +1494,80 @@ void test_bimodal_av_outlier_oracle(cudaStream_t stream) {
               ares.best_alpha);
 }
 
+void test_hessian_f64_rebuild_parity(cudaStream_t stream) {
+  const int k = 256;
+  const int n = 8;
+  const int grp = 256;
+  Engine eng(16, k, 8);
+
+  Arena buf;
+  const std::size_t w_bytes = round_up(std::size_t(n) * k * sizeof(float), std::size_t(256));
+  const std::size_t h_bytes = round_up(std::size_t(k) * k * sizeof(double), std::size_t(256));
+  const std::size_t x_bytes = round_up(std::size_t(k) * sizeof(__nv_bfloat16), std::size_t(256));
+  buf.resize(w_bytes + h_bytes + x_bytes);
+  auto* d_w = reinterpret_cast<float*>(buf.at(0));
+  auto* d_h = reinterpret_cast<double*>(buf.at(w_bytes));
+  auto* d_x = reinterpret_cast<__nv_bfloat16*>(buf.at(w_bytes + h_bytes));
+
+  std::mt19937 rng(4242);
+  std::normal_distribution<float> dist(0.0f, 1.0f);
+  std::vector<float> w(std::size_t(n) * k);
+  for (auto& v : w) v = dist(rng) * 0.05f;
+  std::vector<__nv_bfloat16> xrms(static_cast<std::size_t>(k), __float2bfloat16_rn(0.02f));
+  CUDA_CHECK(cudaMemcpyAsync(d_w, w.data(), w.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
+  CUDA_CHECK(cudaMemcpyAsync(d_x, xrms.data(), xrms.size() * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice, stream));
+
+  auto calibrate = [&](const std::vector<double>& h, bool fp64) {
+    CUDA_CHECK(cudaMemcpyAsync(d_h, h.data(), h.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
+    gpu::sync_setup(stream);
+    Int4Config cfg;
+    cfg.rank = 0;
+    cfg.group_size = grp;
+    cfg.outer_iters = 1;
+    cfg.damping = 0.01;
+    cfg.smooth_alpha = 0.5f;
+    cfg.group_actorder = true;
+    cfg.compute_baseline = true;
+    cfg.clip_ratios = {1.0f};
+    cfg.fp64_hessian = fp64;
+    return eng.calibrate_int4_layer(d_w, d_x, d_h, n, k, cfg, stream);
+  };
+
+  std::vector<double> h_span(std::size_t(k) * k, 0.0);
+  for (int i = 0; i < k; ++i)
+    h_span[std::size_t(i) * k + i] = std::pow(10.0, -6.0 + 11.0 * double(i) / double(k - 1));
+
+  const auto hard_f32 = calibrate(h_span, false);
+  const auto hard_f64 = calibrate(h_span, true);
+  std::printf("  [hessian f32/f64 cond=1e11] mode=%d rel=%.4e rtn=%.4e | mode=%d rel=%.4e rtn=%.4e\n",
+              hard_f32.hessian_factor_mode, hard_f32.final_rel_err, hard_f32.baseline_rtn_rel_err,
+              hard_f64.hessian_factor_mode, hard_f64.final_rel_err, hard_f64.baseline_rtn_rel_err);
+  check::require(hard_f32.hessian_factor_mode == 0 && hard_f64.hessian_factor_mode == 1,
+                 "hessian_factor_mode must follow the requested factor path");
+  check::require(std::isfinite(hard_f64.final_rel_err) && hard_f64.final_rel_err < 1.0,
+                 "fp64 rebuilt Hessian must still produce a usable 4-bit layer: rel=" + std::to_string(hard_f64.final_rel_err));
+  check::require(hard_f64.q_weight.size() == std::size_t(n) * (k / 2), "q_weight size mismatch after fp64 rebuild");
+
+  std::vector<double> h_flat(std::size_t(k) * k, 0.0);
+  for (int i = 0; i < k; ++i) {
+    h_flat[std::size_t(i) * k + i] = 1.0 + 0.02 * double(i % 17);
+    if (i + 1 < k) {
+      h_flat[std::size_t(i) * k + (i + 1)] = 0.3;
+      h_flat[std::size_t(i + 1) * k + i] = 0.3;
+    }
+  }
+  const auto easy_f32 = calibrate(h_flat, false);
+  const auto easy_f64 = calibrate(h_flat, true);
+  std::printf("  [hessian f32/f64 well-cond] rel=%.6e vs %.6e rtn=%.6e vs %.6e\n", easy_f32.final_rel_err,
+              easy_f64.final_rel_err, easy_f32.baseline_rtn_rel_err, easy_f64.baseline_rtn_rel_err);
+  check::require(easy_f32.hessian_factor_mode == 0, "default layer must stay on the fp32 factor path");
+  check::require(std::fabs(easy_f64.final_rel_err - easy_f32.final_rel_err) < 2e-3,
+                 "fp64 rebuild must reproduce the fp32 quantisation error, got " + std::to_string(easy_f64.final_rel_err) +
+                     " vs " + std::to_string(easy_f32.final_rel_err));
+  for (int c = 0; c < k; ++c)
+    check::require(easy_f64.smooth_scale[c] == easy_f32.smooth_scale[c], "smooth_scale differs between factor paths");
+}
+
 }
 
 int main() {
@@ -1508,6 +1582,7 @@ int main() {
     test_fp64_gptq_oracle(stream);
     test_synthetic_engine_and_guards(stream);
     test_bimodal_av_outlier_oracle(stream);
+    test_hessian_f64_rebuild_parity(stream);
 
     const std::filesystem::path hess_dir = os::env_var("H3_HESSIANS_DIR");
     const std::filesystem::path ckpt_path = [] {

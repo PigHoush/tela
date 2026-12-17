@@ -405,10 +405,10 @@ __global__ void diag_mean_smooth_f64_kernel(const double* __restrict__ h, const 
   }
 }
 
-__global__ void smooth_damp_hessian_f64_to_f32_kernel(const double* __restrict__ h,
-                                                      const __nv_bfloat16* __restrict__ smooth_bf16,
-                                                      float* __restrict__ dst, int k, double damp_scale,
-                                                      const double* __restrict__ diag_mean) {
+template <class T>
+__global__ void smooth_damp_hessian_f64_kernel(const double* __restrict__ h, const __nv_bfloat16* __restrict__ smooth_bf16,
+                                               T* __restrict__ dst, int k, double damp_scale,
+                                               const double* __restrict__ diag_mean) {
   const std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= std::size_t(k) * k) return;
   const int r = static_cast<int>(idx / std::size_t(k));
@@ -417,7 +417,7 @@ __global__ void smooth_damp_hessian_f64_to_f32_kernel(const double* __restrict__
   const double sc = static_cast<double>(__bfloat162float(smooth_bf16[c]));
   double v = h[idx] / (sr * sc);
   if (r == c) v += damp_scale * (*diag_mean);
-  dst[idx] = static_cast<float>(v);
+  dst[idx] = static_cast<T>(v);
 }
 
 __global__ void extract_diag_f32_kernel(const float* __restrict__ a, float* __restrict__ diag, int k) {
@@ -425,8 +425,14 @@ __global__ void extract_diag_f32_kernel(const float* __restrict__ a, float* __re
   if (i < k) diag[i] = fmaxf(a[std::size_t(i) * k + i], 1e-12f);
 }
 
-__global__ void permute_sym_groups_f32_kernel(const float* __restrict__ src, float* __restrict__ dst,
-                                              const int* __restrict__ group_perm, int k, int group_size) {
+__global__ void extract_diag_f64_to_f32_kernel(const double* __restrict__ a, float* __restrict__ diag, int k) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < k) diag[i] = static_cast<float>(fmax(a[std::size_t(i) * k + i], 1e-12));
+}
+
+template <class T>
+__global__ void permute_sym_groups_kernel(const T* __restrict__ src, T* __restrict__ dst,
+                                          const int* __restrict__ group_perm, int k, int group_size) {
   const std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= std::size_t(k) * k) return;
   const int r = static_cast<int>(idx / std::size_t(k));
@@ -1381,10 +1387,11 @@ double Engine::eval_hessian_rel_err_rp(const float* diff_rp, const float* u_r_f3
 void Engine::prepare_hessian_and_w(const float* w_dev, const __nv_bfloat16* x_rms_dev, const double* h_dev, int n,
                                    int k, int grp, double damping, float smooth_alpha, float smooth_min,
                                    float smooth_max, bool use_smooth, bool hadamard, bool group_actorder,
-                                   cudaStream_t stream) {
+                                   bool fp64_hessian, cudaStream_t stream) {
   auto* h0_f32 = reinterpret_cast<float*>(d_mat0_f64_);
   auto* h1_f32 = reinterpret_cast<float*>(d_mat1_f64_);
   const int ng = k / grp;
+  last_factor_mode_ = 0;
   if (use_smooth) {
     calib::col_rms_f32_kernel<<<blocks_for(std::size_t(k), k_threads), k_threads, 0, stream>>>(w_dev, d_w_rms_, n, k);
     geom_mean_xw_kernel<<<1, k_threads, 0, stream>>>(x_rms_dev, d_w_rms_, k, d_scalar_f64_ + 2);
@@ -1393,7 +1400,7 @@ void Engine::prepare_hessian_and_w(const float* w_dev, const __nv_bfloat16* x_rm
       x_rms_dev ? x_rms_dev : d_smooth_bf16_, d_w_rms_, d_scalar_f64_ + 2, d_smooth_bf16_, k, smooth_alpha, smooth_min,
       smooth_max, use_smooth);
   diag_mean_smooth_f64_kernel<<<1, k_threads, 0, stream>>>(h_dev, d_smooth_bf16_, k, d_scalar_f64_);
-  smooth_damp_hessian_f64_to_f32_kernel<<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+  smooth_damp_hessian_f64_kernel<float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
       h_dev, d_smooth_bf16_, h0_f32, k, damping, d_scalar_f64_);
   if (hadamard) {
     launch_hadamard_rows<float>(h0_f32, k, k, grp, stream);
@@ -1420,24 +1427,16 @@ void Engine::prepare_hessian_and_w(const float* w_dev, const __nv_bfloat16* x_rm
     CUDA_CHECK(cudaMemcpyAsync(d_perm_, h_perm.data(), h_perm.size() * sizeof(int), cudaMemcpyHostToDevice, stream));
     CUDA_CHECK(cudaMemcpyAsync(d_inv_perm_, h_inv_perm.data(), h_inv_perm.size() * sizeof(int), cudaMemcpyHostToDevice,
                                stream));
-    permute_sym_groups_f32_kernel<<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+    permute_sym_groups_kernel<float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
         h0_f32, h1_f32, d_perm_, k, grp);
     extract_diag_f32_kernel<<<blocks_for(std::size_t(k), k_threads), k_threads, 0, stream>>>(h1_f32, d_h_diag_, k);
     CUDA_CHECK(cudaGetLastError());
     h_use_f32 = h1_f32;
   }
 
-  if (!factor_ul_inv_f32(h_use_f32, d_u_f32_, d_hinv_f32_, k, stream)) {
-    double* h_f64_dst = (h_use_f32 == h0_f32) ? d_mat1_f64_ : d_mat0_f64_;
-    cast_kernel<float, double><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
-        h_use_f32, h_f64_dst, std::size_t(k) * k);
-    cholesky_upper_ul_f64(h_f64_dst, d_mat0_f64_, k, 0.0, stream);
-    cast_kernel<double, float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
-        d_mat0_f64_, d_u_f32_, std::size_t(k) * k);
-    trtri_upper_f64(d_mat0_f64_, k, stream);
-    cast_kernel<double, float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
-        d_mat0_f64_, d_hinv_f32_, std::size_t(k) * k);
-    CUDA_CHECK(cudaGetLastError());
+  if (fp64_hessian || !factor_ul_inv_f32(h_use_f32, d_u_f32_, d_hinv_f32_, k, stream)) {
+    factor_from_h_f64(h_dev, k, grp, damping, hadamard, group_actorder, stream);
+    last_factor_mode_ = 1;
   }
 
   smooth_copy_w_f32_kernel<<<blocks_for(std::size_t(n) * k, k_threads), k_threads, 0, stream>>>(
@@ -1449,6 +1448,38 @@ void Engine::prepare_hessian_and_w(const float* w_dev, const __nv_bfloat16* x_rm
   } else {
     CUDA_CHECK(cudaMemcpyAsync(d_w_rp_, d_res_rp_, std::size_t(n) * k * sizeof(float), cudaMemcpyDeviceToDevice, stream));
   }
+  CUDA_CHECK(cudaGetLastError());
+}
+
+void Engine::factor_from_h_f64(const double* h_dev, int k, int grp, double damping, bool hadamard, bool group_actorder,
+                               cudaStream_t stream) {
+  double* h0 = d_mat0_f64_;
+  double* h1 = d_mat1_f64_;
+  smooth_damp_hessian_f64_kernel<double><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+      h_dev, d_smooth_bf16_, h0, k, damping, d_scalar_f64_);
+  if (hadamard) {
+    launch_hadamard_rows<double>(h0, k, k, grp, stream);
+    const dim3 tblk(16, 16), tgrd(div_up(k, 16), div_up(k, 16));
+    transpose_kernel<double><<<tgrd, tblk, 0, stream>>>(h0, h1, k, k);
+    launch_hadamard_rows<double>(h1, k, k, grp, stream);
+    transpose_kernel<double><<<tgrd, tblk, 0, stream>>>(h1, h0, k, k);
+  }
+  const double* h_use = h0;
+  if (group_actorder) {
+    permute_sym_groups_kernel<double><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+        h0, h1, d_perm_, k, grp);
+    h_use = h1;
+  }
+  extract_diag_f64_to_f32_kernel<<<blocks_for(std::size_t(k), k_threads), k_threads, 0, stream>>>(h_use, d_h_diag_, k);
+  CUDA_CHECK(cudaGetLastError());
+
+  double* u_f64 = (h_use == h0) ? h1 : h0;
+  cholesky_upper_ul_f64(h_use, u_f64, k, 0.0, stream);
+  cast_kernel<double, float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+      u_f64, d_u_f32_, std::size_t(k) * k);
+  trtri_upper_f64(u_f64, k, stream);
+  cast_kernel<double, float><<<blocks_for(std::size_t(k) * k, k_threads), k_threads, 0, stream>>>(
+      u_f64, d_hinv_f32_, std::size_t(k) * k);
   CUDA_CHECK(cudaGetLastError());
 }
 
@@ -1495,7 +1526,7 @@ Int4LayerOut Engine::calibrate_int4_layer(const float* w_dev, const __nv_bfloat1
                              cudaMemcpyHostToDevice, stream));
 
   prepare_hessian_and_w(w_dev, x_rms_dev, h_dev, n, k, grp, cfg.damping, cfg.smooth_alpha, cfg.smooth_min,
-                        cfg.smooth_max, true, true, cfg.group_actorder, stream);
+                        cfg.smooth_max, true, true, cfg.group_actorder, cfg.fp64_hessian, stream);
   const double ref_norm = compute_ref_norm_rp(n, k, nullptr, stream);
 
   Int4LayerOut out;
@@ -1593,6 +1624,7 @@ Int4LayerOut Engine::calibrate_int4_layer(const float* w_dev, const __nv_bfloat1
   out.lora_down = std::move(best_dn);
   out.smooth_scale = download_smooth_scale(k, stream);
   out.final_rel_err = best_err;
+  out.hessian_factor_mode = last_factor_mode_;
   return out;
 }
 
@@ -1641,7 +1673,7 @@ Nvfp4LayerOut Engine::calibrate_nvfp4_layer(const float* w_dev, const __nv_bfloa
 
   const int nb = k / 16;
   prepare_hessian_and_w(w_dev, x_rms_dev, h_dev, n, k, 16, cfg.damping, cfg.smooth_alpha, cfg.smooth_min,
-                        cfg.smooth_max, cfg.use_smooth, cfg.hadamard16, cfg.group_actorder, stream);
+                        cfg.smooth_max, cfg.use_smooth, cfg.hadamard16, cfg.group_actorder, false, stream);
   float w_amax = 0.0f;
   const double ref_norm = compute_ref_norm_rp(n, k, &w_amax, stream);
 
