@@ -38,7 +38,7 @@ std::string fixture() {
       "description": "fixture",
       "license": {"name": "MIT", "url": "https://example.com/license"},
       "components": [
-        {"name": "dit", "default": "int8", "variants": [
+        {"name": "dit", "default": "int8", "auto": {"ada": "int4"}, "variants": [
           {"format": "int8", "repo": "org/repo", "path": "dit/int8.safetensors",
            "dest": "diffusion_models/int8.safetensors", "sha256": "PLACEHOLDER_A", "bytes": 1024},
           {"format": "int4", "repo": "org/repo", "path": "dit/int4.safetensors",
@@ -142,6 +142,27 @@ int main() {
             "a rev with separators is rejected");
   });
 
+  step("pack_resolution", [] {
+    const std::vector<Recipe> recipes = cli::pull::parse_recipes(hashed_fixture());
+    const Recipe& recipe = cli::pull::find_recipe(recipes, "test");
+    const Component& dit = recipe.components[0];
+    const Component& text = recipe.components[1];
+    require(dit.auto_pack.size() == 1 && dit.auto_pack[0].arch == "ada" && dit.auto_pack[0].format == "int4",
+            "the auto pack is parsed");
+    require(text.auto_pack.empty(), "a component without an auto map carries no pack");
+    require(cli::pull::resolve_format(dit, "", "ada") == "int4", "the listed class takes the pack");
+    require(cli::pull::resolve_format(dit, "", "ampere") == "int8", "an unlisted class keeps the default");
+    require(cli::pull::resolve_format(dit, "", "") == "int8", "no pack requested keeps the default");
+    require(cli::pull::resolve_format(dit, "int8", "ada") == "int8", "--quant wins over the pack");
+    require(cli::pull::select(recipe, dit, cli::pull::resolve_format(dit, "", "ada")).variant->dest ==
+                "diffusion_models/int4.safetensors",
+            "the pack reaches a variant");
+    require(cli::pull::arch_name(86) == "ampere" && cli::pull::arch_name(89) == "ada", "arch classes");
+    require(cli::pull::arch_name(120) == "blackwell" && cli::pull::arch_name(75) == "turing", "arch classes 2");
+    require(cli::pull::arch_name(90).empty() && cli::pull::arch_name(100).empty(),
+            "hopper and an unmapped blackwell part keep the default");
+  });
+
   step("parse_rejects", [] {
     require(error_of([] { cli::pull::parse_recipes("{oops}"); }).find("not valid JSON") != std::string::npos, "bad json");
     require(error_of([] { cli::pull::parse_recipes("{}"); }).find("recipes") != std::string::npos, "no recipes map");
@@ -191,6 +212,20 @@ int main() {
             "backslash dest");
 
     require(error_of([&] { cli::pull::parse_recipes(hashed_fixture(sha("a"), sha("b"), sha("c"))); }).empty(), "ok");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"ada\": \"int4\"", "\"hopper\": \"int4\"");
+              cli::pull::parse_recipes(text);
+            }).find("unknown architecture") != std::string::npos,
+            "an unknown arch class is rejected");
+
+    require(error_of([] {
+              std::string text = hashed_fixture();
+              text = replaced(text, "\"ada\": \"int4\"", "\"ada\": \"int2\"");
+              cli::pull::parse_recipes(text);
+            }).find("is not a variant") != std::string::npos,
+            "a pack format must exist");
 
     require(error_of([] {
               std::string text = hashed_fixture();
@@ -413,6 +448,12 @@ int main() {
             "boolean flags reject =value");
     require(error_of([&] { cli::pull::run({"test", "--models", ""}); }).find("needs a directory") != std::string::npos,
             "an empty --models is rejected");
+    require(error_of([&] { cli::pull::run({"test", "--gpu", "hopper"}); }).find("wanted auto, off or sm_<n>") !=
+                std::string::npos,
+            "--gpu rejects a non-arch value");
+    const std::string forced =
+        error_of([&] { cli::pull::run({"--offline", "test", "--gpu", "sm_89", "--models", models.string()}); });
+    require(forced.find("--offline") != std::string::npos, "a pinned class reaches the same gate: " + forced);
   });
 
   step("offline_passes", [] {
