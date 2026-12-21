@@ -728,11 +728,14 @@ std::size_t checked_rgb_bytes(int frames, int height, int width) {
 void require_host_ram(std::size_t need_bytes, std::string_view label, const HostMemInfo* mem_override) {
   if (need_bytes == 0) return;
   const HostMemInfo mem = mem_override ? *mem_override : host_mem_info();
-  const std::size_t headroom = host_alloc_headroom_bytes(mem);
-  if (need_bytes <= headroom) return;
+  if (mem.total_bytes == 0) return;
   constexpr double k_gib = double(std::size_t(1) << 30);
-  const std::size_t reserve = host_reserve_bytes(mem.total_bytes);
-  const std::size_t eff_avail = mem.effective_available_bytes();
+  // Reserve capped at avail/2
+  // Total-based reserve left fitting decodes at 0 headroom (#497/#501/#502).
+  const std::size_t avail = mem.effective_available_bytes();
+  const std::size_t reserve = std::min(host_reserve_bytes(mem.total_bytes), avail / 2);
+  const std::size_t headroom = avail > reserve ? (avail - reserve) : 0;
+  if (need_bytes <= headroom) return;
   std::string msg = std::format(
       "{}: needs {:.2f} GiB host RAM, but only {:.2f} GiB headroom is available "
       "(available={:.2f} GiB",
@@ -740,7 +743,7 @@ void require_host_ram(std::size_t need_bytes, std::string_view label, const Host
       double(headroom) / k_gib, double(mem.available_bytes) / k_gib);
   if (mem.commit_available_bytes < mem.available_bytes) {
     msg += std::format(", commit_available={:.2f} GiB, effective={:.2f} GiB",
-                       double(mem.commit_available_bytes) / k_gib, double(eff_avail) / k_gib);
+                       double(mem.commit_available_bytes) / k_gib, double(avail) / k_gib);
   }
   msg += std::format(", reserve={:.2f} GiB, total={:.2f} GiB", double(reserve) / k_gib,
                      double(mem.total_bytes) / k_gib);

@@ -50,6 +50,16 @@ void test_headroom_and_synthetic_commit_cap() {
   require(err.find("commit_available=") != std::string::npos && err.find("exceeds_commit") != std::string::npos,
           "commit-capped error names commit_available and label: " + err);
 
+  // #497/#501/#502: 32 GiB box, ~18.5 GiB resident, only ~3.6 GiB free.
+  // The absolute reserve used to pin headroom to 0 and reject 0.32-1.04 GiB decode buffers that fit.
+  const os::HostMemInfo busy32{32 * GiB, std::size_t(3650) << 20, std::size_t(3650) << 20, 0};
+  os::require_host_ram(std::size_t(328) << 20, "h3 decoded video frames", &busy32);
+  os::require_host_ram(std::size_t(1065) << 20, "h3 decoded video frames", &busy32);
+  const std::string busy_err =
+      error_of([&] { os::require_host_ram(std::size_t(3) << 30, "h3 decoded video frames", &busy32); });
+  require(!busy_err.empty() && busy_err.find("h3 decoded video frames") != std::string::npos,
+          "a decode that would take the last half of RAM is still rejected: " + busy_err);
+
   const os::HostMemInfo host32{32 * GiB, 24 * GiB, 24 * GiB, 0};
   const std::size_t clip_4k = os::checked_rgb_bytes(3898, 2160, 3840);
   for (const char* family_label : {"relayvsr output frames", "seedvr2 materialized clip", "h3 decoded video frames"}) {
