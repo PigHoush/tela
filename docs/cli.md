@@ -756,6 +756,10 @@ python3 tools/calibrate_plato_key.py \
 | `--prefix-noise-aug <0..0.5>` | `0.0` | Asymmetric prefix noise augmentation for pinned video frames (`--extend` and `--window-blend pin`/`warmup`): injects `t_pin = max(1 - sigma, min(0.999, 1 - min(aug, sigma)))` into `mask_video == 0` inputs and video AdaLN modulation while keeping `--ref` images clean and `mask_output` pinned to clean latents; rejected with `--dub`, `--canvas`, `--mask`, `--facefix` |
 | `--preview <mode\|path>[:fps=<N>]`, `--preview-scale <0.5..4>` | `auto`, `1` | Live CLI HUD & TAEH3 neural preview (`auto`, `on`, `vae`, `linear`, `off`, or `<path>`) with optional `:fps=<N\|full>` and terminal scale factor |
 | `--device <idx>` | `0` | CUDA GPU index |
+| `--one-shot [on\|off]` | `off` | Not accepted in the HTTP job payload. One render per process (`--oneshot` is the same flag without the hyphen): `--preload-codecs` is bypassed, the text encoder and audio/video codecs are released after their encode step instead of staying resident, and `--residency park` is skipped |
+| `--residency <keep\|park>` | `keep` | Not accepted in the HTTP job payload. H3 only: `park` releases the DiT heaps right after each render on a long-lived pipeline (`tela serve` started with this flag, repeated renders in one process); `keep` holds them until the process exits; ignored under `--one-shot` |
+| `--prompt-refs <none\|off\|s<i>,g<i>>` | none | Not accepted in the HTTP job payload. Index form of the per-ref `:prompt` suffix (`s` = image sheet, `g` = video guide, 0-based, comma separated): those refs go to Qwen3-VL only, skipping VAE + DiT rows; each use replaces the previous list, and an out-of-range index fails fast |
+| `--reset [on]` | `off` | Not accepted in the HTTP job payload. Clears every option accumulated so far (`--preset` expansions, earlier flags, repeated `--ref`) plus repeat tracking, keeping only what follows; accepted values are `on`/`1`/`true` |
 
 ---
 
