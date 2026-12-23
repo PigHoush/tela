@@ -221,6 +221,28 @@ void test_reader_writer_parity_and_audio(const fs::path& dir) {
               rms_audio(tr_back.audio) > 0.05,
           "incompatible pcm_s16le audio transcoded cleanly to AAC in MP4");
 
+  // Keep all frames.
+  // #527: -shortest dropped the tail when the audio ran short.
+  const fs::path short_aac = dir / "short_audio.m4a";
+  run_ffmpeg_ok({ffmpeg_bin, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t",
+                 "0.600", "-c:a", "aac", parse::utf8_from_path(short_aac)});
+  constexpr int k_long_frames = 73;
+  const fs::path short_audio_mp4 = dir / "short_audio_copy.mp4";
+  {
+    const std::vector<std::uint8_t> long_rgb = make_pattern_frames(k_long_frames, w, h);
+    engine::VideoWriterOptions wopts;
+    wopts.encode = lossless;
+    wopts.default_audio = {engine::AudioSourceKind::copy_from_file, short_aac, "aac", {}};
+    engine::VideoWriter writer(short_audio_mp4, std::move(wopts));
+    writer.open(w, h, k_long_frames, 24.0);
+    const std::size_t fb = os::checked_rgb_bytes(1, h, w);
+    for (int f = 0; f < k_long_frames; ++f) writer.write_frame(long_rgb.data() + std::size_t(f) * fb);
+    writer.finish();
+  }
+  const engine::Clip short_back = engine::read_clip(short_audio_mp4, 0, 0.0);
+  require(short_back.count == k_long_frames && short_back.audio_samples > 0,
+          "shorter copied audio keeps all video frames (#527)");
+
   check_no_leftover_temps(dir, "parity_and_audio");
 }
 

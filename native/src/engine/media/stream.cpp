@@ -399,7 +399,6 @@ void VideoWriter::abort() noexcept {
 
 void VideoWriter::open(int width, int height, int expected_frames, double fps, const VideoAudioSource& audio,
                        int fps_num, int fps_den) {
-  (void)expected_frames;
   if (open_ || finished_) fail("VideoWriter::open: writer already opened");
   if (!std::isfinite(fps) || fps <= 0.0) fail("fps must be positive and finite");
   if (width <= 0 || height <= 0 || width % 2 || height % 2)
@@ -453,13 +452,16 @@ void VideoWriter::open(int width, int height, int expected_frames, double fps, c
                                parse::utf8_from_path(tmp_audio_), "-map", "0:v:0", "-map", "1:a:0", "-c:a",
                                ext_low == ".webm" ? "libopus" : "aac", "-b:a", "192k"});
     } else if (eff_audio.kind == AudioSourceKind::copy_from_file && !eff_audio.src_file.empty()) {
-      args.insert(args.end(), {"-i", parse::utf8_from_path(eff_audio.src_file), "-map", "0:v:0", "-map", "1:a:0",
-                               "-shortest"});
+      args.insert(args.end(), {"-i", parse::utf8_from_path(eff_audio.src_file), "-map", "0:v:0", "-map", "1:a:0"});
       if (audio_copy_compatible(ext_low, parse::ascii_lower(eff_audio.src_codec))) {
         args.insert(args.end(), {"-c:a", "copy"});
       } else {
         args.insert(args.end(), {"-c:a", ext_low == ".webm" ? "libopus" : "aac", "-b:a", "192k"});
       }
+      // Cap muxed length.
+      // -shortest trimmed the tail when the audio ran short (#527).
+      if (expected_frames > 0)
+        args.insert(args.end(), {"-t", std::format("{:.6f}", double(expected_frames) / fps)});
     }
 
     const bool faststart = (ext_low.empty() || ext_low == ".mp4" || ext_low == ".mov" || ext_low == ".m4v");
