@@ -895,6 +895,21 @@ void test_refvsr_probe_autodetect_and_schedule() {
     const plan::Settings a2_exp = models::h3::stage2_attention(o_exp, o_exp.attention);
     require(o_exp.attention.warmup_explicit && std::abs(a2_exp.warmup - 0.5f) < 1e-6f,
             "explicit --spark-warmup overrides refvsr default");
+
+    const std::string_view s2_args[] = {"latent-upscaler=up.safetensors:x2", "spark=on", "spark-warmup-stage2=0"};
+    model::Options o_s2 = model::parse(s2_args);
+    models::h3::resolve_latent_upscaler_mode(o_s2.latent_upscaler, true);
+    require(!o_s2.attention.warmup_explicit && std::abs(o_s2.attention.warmup - 0.2f) < 1e-6f,
+            "stage-2 override keeps the stage-1 warmup default");
+    const plan::Settings a2_s2 = models::h3::stage2_attention(o_s2, o_s2.attention);
+    require(std::abs(a2_s2.warmup - 0.f) < 1e-6f && plan::warmup_steps(a2_s2, 2) == 0,
+            "explicit --spark-warmup-stage2 zeroes stage 2 only");
+
+    const std::string_view s2h_args[] = {"latent-upscaler=up.safetensors:x2", "spark=on", "spark-warmup-stage2=0.5"};
+    model::Options o_s2h = model::parse(s2h_args);
+    models::h3::resolve_latent_upscaler_mode(o_s2h.latent_upscaler, true);
+    require(std::abs(models::h3::stage2_attention(o_s2h, o_s2h.attention).warmup - 0.5f) < 1e-6f,
+            "stage-2 override wins over the refvsr zero default");
   }
 
   {

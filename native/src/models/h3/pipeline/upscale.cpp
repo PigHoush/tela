@@ -214,8 +214,11 @@ void crop_refvsr_decoded(const RefvsrFraming& f, std::span<const float> orig_aud
 
 plan::Settings stage2_attention(const model::Options& opts, const plan::Settings& base) noexcept {
   plan::Settings out = base;
+  const bool stage2_override = out.warmup_stage2 >= 0.f;
+  if (stage2_override) out.warmup = out.warmup_stage2;
   const float refvsr_sigma = opts.latent_upscaler.denoise > 0.f ? opts.latent_upscaler.denoise : 0.5f;
-  if (opts.latent_upscaler.mode == model::LatentUpscaleMode::refvsr && refvsr_sigma <= 0.5f && !out.warmup_explicit) {
+  if (opts.latent_upscaler.mode == model::LatentUpscaleMode::refvsr && refvsr_sigma <= 0.5f &&
+      !out.warmup_explicit && !stage2_override) {
     out.warmup = 0.f;
   }
   return out;

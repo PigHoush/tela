@@ -734,6 +734,7 @@ python3 tools/calibrate_plato_key.py \
 | `--spark-min-rows <N>` | `12288` | Layouts with fewer than `N` total rows run dense (`0` removes this threshold; hardware still requires `17..65535` sparse tiles) |
 | `--spark-reblock-reuse <on\|off>` | `on` | Reuse the previous sparse step's block ordering; set `off` on windowed `--steps <= 4` runs for subject continuity |
 | `--spark-warmup <0..1>` | `0.2` | Dense warmup fraction (`ceil(steps * warmup)`); `0` disables warmup |
+| `--spark-warmup-stage2 <0..1>` | unset | Override the Spark warmup for the second stage only (latent upscaling / self-lift). Unset inherits `--spark-warmup` and keeps the RefVSR `denoise <= 0.5` stage-2 zero default; setting it wins over that default |
 | `--spark-topk <(0, 1)>` | `0.2` | Open range `(0, 1)`: fraction of video tiles each query routes to (`round(topk * video_tiles)`, clamped to `[1, video_tiles - 1]`) |
 | `--spark-tau <float>` | `1.0` | Reserved no-op (validated positive and finite, not read by any kernel) |
 | `--ref-tokens <spec>`, `--ref-mask <path>`, `--ref-vlm-drop <on\|off>` | `full`, off, `on` | Reference-token pruning (`full`, `codec[:drop]` requiring CodecOPSD `:ref` LoRA, or training-free `pcrg[:drop[:sigma]]`), optional keep-mask, and VLM-side drop toggle |

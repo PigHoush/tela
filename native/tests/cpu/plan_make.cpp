@@ -447,6 +447,10 @@ int main() {
     check::require(settings.variant == plan::Variant::dense && settings.warmup == 0.5f && settings.min_rows == 100 && settings.topk == 0.1f &&
                        settings.tau == 2.f && settings.reuse_blocks == 30 && settings.reuse_anchor == 2,
                    "set stores each value");
+    check::require(settings.warmup_stage2 < 0.f, "stage-2 warmup is unset by default");
+    check::require(plan::set(settings, "spark_warmup_stage2", "0.3", k_blocks) && std::abs(settings.warmup_stage2 - 0.3f) < 1e-6f,
+                   "stage-2 warmup key and alias are taken");
+    check::require(settings.warmup == 0.5f, "stage-2 warmup leaves the global warmup alone");
     check::require(plan::set(settings, "reuse_blocks", "25", k_blocks) && settings.reuse_blocks == 25 &&
                        plan::set(settings, "reuse", "on", k_blocks) && settings.reuse_blocks == 25 &&
                        plan::set(settings, "reuse", "off", k_blocks) && settings.reuse_blocks == 0 &&
@@ -459,6 +463,8 @@ int main() {
     expect_rejected("spark-warmup", "1.5");
     expect_rejected("spark-warmup", "-0.1");
     expect_rejected("spark-warmup", "0.2x");
+    expect_rejected("spark-warmup-stage2", "1.5");
+    expect_rejected("spark-warmup-stage2", "-0.1");
     expect_rejected("spark-min-rows", "-1");
     expect_rejected("spark-min-rows", "1.5");
     expect_rejected("spark-topk", "0");

@@ -461,6 +461,10 @@ bool set(Settings& settings, std::string_view key, std::string_view value, int m
     if (!(v >= 0.f && v <= 1.f)) fail(key, value, "must be in [0, 1]");
     settings.warmup = v;
     settings.warmup_explicit = true;
+  } else if (k == "spark-warmup-stage2") {
+    const float v = number<float>(key, value, value);
+    if (!(v >= 0.f && v <= 1.f)) fail(key, value, "must be in [0, 1]");
+    settings.warmup_stage2 = v;
   } else if (k == "spark-min-rows") {
     const int v = number<int>(key, value, value);
     if (v < 0) fail(key, value, "must be 0 or more");

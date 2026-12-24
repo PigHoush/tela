@@ -40,6 +40,7 @@ struct Settings {
   Variant variant = Variant::dense;
   float warmup = 0.2f;
   bool warmup_explicit = false;
+  float warmup_stage2 = -1.f;  // <0 = inherit warmup
   int min_rows = 12288;
   float topk = 0.2f;
   float tau = 1.f;
