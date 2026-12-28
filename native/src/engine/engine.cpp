@@ -663,9 +663,11 @@ void render_stream(tela_engine& e, const tela_inputs& in, const RenderIO& io, te
     StageTransfer xfer;
     if (stage1_spill_sink && base.streamed_output && stage1_spill_sink->is_finished()) {
       xfer.spill_session = stage1_spill_sink->session();
-      xfer.spilled_ranges = std::move(stage1_spill_sink->ranges());
+      // Count first, then move.
+      // frame_count() is ranges().size(), and the move empties it.
       xfer.frame_count = stage1_spill_sink->frame_count();
       xfer.width = stage1_spill_sink->width(), xfer.height = stage1_spill_sink->height();
+      xfer.spilled_ranges = std::move(stage1_spill_sink->ranges());
       xfer.fps = base.fps > 0.f ? base.fps : float(stage1_spill_sink->fps());
       xfer.audio = !base.audio.empty() ? std::move(base.audio) : std::move(stage1_spill_sink->audio());
       xfer.audio_rate = base.audio_rate > 0 ? base.audio_rate : stage1_spill_sink->audio_rate();
