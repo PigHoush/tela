@@ -669,7 +669,7 @@ void check_inputs(const tela_inputs& in) {
 }
 
 engine::WindowPlan plan_h3_windows(const model::Options& opts, const model::Model& model, const engine::Geometry& g,
-                                   std::span<const engine::RefModBlock> refmods, const plan::Settings& attn, int steps,
+                                   std::span<const engine::RefModBlock> refmods, plan::Settings& attn, int steps,
                                    float cfg_scale, bool has_dwd) {
   std::size_t deferred_dit_bytes = 0;
   if (model.heap.used() == 0) {
@@ -691,19 +691,34 @@ engine::WindowPlan plan_h3_windows(const model::Options& opts, const model::Mode
           deferred_dit_bytes, model::controlnet::estimate_bytes(opts.controlnet.path, model.profile.precision.weights));
     }
   }
-  return engine::plan_windows(
-      g.video_t, g.audio_t, g.total_ref_audio_t(), opts.window_frames, opts.window_overlap,
-      [&](int win_t) -> engine::WindowFit {
-        const engine::WindowTokenEstimate est =
-            engine::estimate_window_tokens(g, refmods, win_t, opts.guide_clips);
-        if (!engine::window_tokens_fit_int(est, 1024)) return {false, 0};
-        const model::FitEstimate fe = model::estimate_fit(
-            model, int(1024 + est.media_tokens), 1024, int(est.ref_video_tokens), int(est.media_tokens),
-            est.latent_floats, steps, attn, cfg_scale > 1.0f, has_dwd, !opts.controlnet.path.empty(),
-            model::guidance::workspace_bytes(opts.pack.guidance, est.latent_floats, cfg_scale > 1.0f) +
-                deferred_dit_bytes);
-        return {fe.fits, fe.peak_bytes};
-      });
+  // The cache is only charged
+  // to a plan that will run it.
+  const auto plan_with = [&](const plan::Settings& a) {
+    return engine::plan_windows(
+        g.video_t, g.audio_t, g.total_ref_audio_t(), opts.window_frames, opts.window_overlap,
+        [&](int win_t) -> engine::WindowFit {
+          const engine::WindowTokenEstimate est =
+              engine::estimate_window_tokens(g, refmods, win_t, opts.guide_clips);
+          if (!engine::window_tokens_fit_int(est, 1024)) return {false, 0};
+          const model::FitEstimate fe = model::estimate_fit(
+              model, int(1024 + est.media_tokens), 1024, int(est.ref_video_tokens), int(est.media_tokens),
+              est.latent_floats, steps, a, cfg_scale > 1.0f, has_dwd, !opts.controlnet.path.empty(),
+              model::guidance::workspace_bytes(opts.pack.guidance, est.latent_floats, cfg_scale > 1.0f) +
+                  deferred_dit_bytes);
+          return {fe.fits, fe.peak_bytes};
+        });
+  };
+  engine::WindowPlan plan = plan_with(attn);
+  if (!plan.auto_windowed || attn.step_cache == plan::StepCache::off) return plan;
+  // Off when windowed anyway,
+  // so prefer fewer steps over it.
+  plan::Settings no_cache = attn;
+  no_cache.step_cache = plan::StepCache::off;
+  engine::WindowPlan without_cache = plan_with(no_cache);
+  if (without_cache.is_windowed()) return plan;
+  attn = no_cache;
+  log("[tela:perf]", "event=step_cache_drop reason=window_fit impact=step_cache_off");
+  return without_cache;
 }
 
 void resolve_inputs(const model::Options& opts, const model::Model& model, RenderState& s) {

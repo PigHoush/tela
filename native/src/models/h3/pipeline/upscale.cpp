@@ -476,7 +476,7 @@ void check_two_stage_upfront(const model::Options& opts, const model::Model& mod
   }
   const engine::Geometry g2 = engine::geometry(eff2, pack2, (drop_kf || s.keyframes.empty()) ? nullptr : &s.keyframes);
   const int steps2 = std::max(1, int(pack2.knots.size()) - 1);
-  const plan::Settings attn2 = stage2_attention(opts, s.eff_attn);
+  plan::Settings attn2 = stage2_attention(opts, s.eff_attn);
   const engine::WindowPlan wplan2 = plan_h3_windows(opts, model, g2, s.refmod_blocks, attn2, steps2,
                                                     eff2.cfg_scale, !opts.dwd_adapter.empty());
   s.two_stage.stage2_windows = wplan2.is_windowed() ? int(wplan2.windows.size()) : 1;

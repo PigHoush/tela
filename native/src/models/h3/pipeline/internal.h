@@ -204,8 +204,10 @@ RefTokenPlan plan_ref_tokens(const engine::Geometry& g, const engine::CodecOpsdS
                              bool is_windowed) noexcept;
 
 void check_inputs(const tela_inputs& in);
+// May clear attn.step_cache
+// when dropping it alone buys a single window.
 engine::WindowPlan plan_h3_windows(const model::Options& opts, const model::Model& model, const engine::Geometry& g,
-                                   std::span<const engine::RefModBlock> refmods, const plan::Settings& attn, int steps,
+                                   std::span<const engine::RefModBlock> refmods, plan::Settings& attn, int steps,
                                    float cfg_scale, bool has_dwd);
 void resolve_inputs(const model::Options& opts, const model::Model& model, RenderState& s);
 void run_conditioning_and_pack(const model::Options& opts, model::Model& model, engine::Codecs& codecs,
