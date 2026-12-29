@@ -664,9 +664,12 @@ struct DecodeChoice {
 };
 
 std::size_t usable_decode_budget(std::size_t vram_budget, std::size_t owned_bytes = 0) {
-  if (vram_budget == 0) return std::numeric_limits<std::size_t>::max();
-  if (cuda::try_device_vram_info()) return vram::usable_bytes(-1, owned_bytes, vram_budget);
-  return vram::budget_from_raw(vram_budget);
+  if (!cuda::try_device_vram_info()) {
+    return vram_budget == 0 ? std::numeric_limits<std::size_t>::max() : vram::budget_from_raw(vram_budget);
+  }
+  // A zero cap means no cap,
+  // so `auto` follows live free VRAM.
+  return vram::usable_bytes(-1, owned_bytes, vram_budget);
 }
 
 DecodeChoice select_decode_choice(int t, int h_lat, int w_lat, std::size_t static_bytes, std::size_t slot_bytes,
