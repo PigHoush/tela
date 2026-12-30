@@ -894,6 +894,10 @@ if(TELA_TESTS)
     PROPERTIES RUN_SERIAL TRUE
   )
 
+  # #629: merges.txt rules whose first symbol starts with '#' are real merges and must
+  # survive parsing; only the optional "#version: N.N" header line is a comment.
+  tela_add_test(cpu merges_hash_rules tests/cpu/text/merges_hash_rules.cpp tela_seppia_text)
+
   if(TELA_ENABLE_CUDA)
   if(TELA_ROOFLINE_BENCH)
     add_test(NAME kernels_roofline COMMAND test_kernels_roofline)
