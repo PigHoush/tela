@@ -1981,6 +1981,15 @@ void test_spec8_sampler_guidance_and_conditioning() {
     check::require(!check::error_of([&] { (void)m2::parse_extras(o); }).empty(),
                    "denoise < 1.0 without init latent must fail");
   }
+  {
+    // MAGI-2 parses --extend because H3 has it, but nothing consumes it: unguarded, the render
+    // succeeds as a fresh clip that ignores the anchor, so the flag must fail fast.
+    engine::Options o{};
+    o.extra = {"extend=clip.mp4"};
+    const std::string err = check::error_of([&] { (void)m2::parse_extras(o); });
+    check::require(!err.empty(), "--extend must fail fast for MAGI-2");
+    check::require(err.find("--extend") != std::string::npos, "extend rejection names the flag");
+  }
 
   {
     engine::Options o{};

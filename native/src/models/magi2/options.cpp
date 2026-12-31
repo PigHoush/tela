@@ -481,6 +481,10 @@ void validate_conditioning(const FamilyExtras& ex, bool has_input_latent, int nu
       throw parse::ValidationError("magi2: --slg references block index >= " + std::to_string(num_layers), "slg");
     }
   }
+  if (!ex.extend.empty()) {
+    // --extend is H3-only
+    throw parse::ValidationError("magi2: --extend is not implemented yet (it would render a new clip)", "extend");
+  }
 }
 
 void reject_pickle_or_zip(const std::filesystem::path& path, const char* label) {
