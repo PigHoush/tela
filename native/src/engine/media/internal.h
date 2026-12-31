@@ -9,12 +9,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tela::engine::media_detail {
 
 std::string unique_tmp_tag();
 std::string format_fps_arg(double fps, int fps_num, int fps_den);
+std::pair<int, int> parse_picture_probe(std::string_view raw, std::string_view label);
 ClipProbe parse_clip_probe(std::string_view raw, std::string_view label);
 bool probe_png_rgba_dimensions(const std::filesystem::path& src, int& width, int& height);
 std::vector<int> pick_clip_frames(int source_frames, double src_fps, double target_fps);

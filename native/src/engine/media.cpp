@@ -29,6 +29,21 @@ using Args = std::vector<std::string>;
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("media: " + what); }
 
+bool parse_signed_double(std::string_view v, double& out) noexcept {
+  const std::string_view trimmed = parse::trim(v);
+  if (trimmed.empty()) return false;
+  double val = 0.0;
+  const auto [stop, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), val);
+  if (ec != std::errc{} || stop != trimmed.data() + trimmed.size() || !std::isfinite(val)) return false;
+  out = val;
+  return true;
+}
+
+bool is_quarter_turn(double deg) noexcept {
+  if (!std::isfinite(deg) || std::abs(deg) >= 1e9) return false;
+  return (std::llabs(std::llround(deg)) % 180LL) == 90LL;
+}
+
 const char* tool_env_var(std::string_view name) noexcept {
   if (name == "ffmpeg") return "TELA_FFMPEG";
   if (name == "ffprobe") return "TELA_FFPROBE";
@@ -100,11 +115,9 @@ std::pair<int, int> probe_size(const fs::path& file) {
   const std::string u8 = parse::utf8_from_path(file);
   if (!fs::exists(file)) fail("no such file " + u8);
   const auto text = capture({require_media_tool("ffprobe", "probing " + u8), "-v", "error", "-select_streams", "v:0",
-                             "-show_entries", "stream=width,height", "-of", "csv=p=0", u8});
-  int w = 0, h = 0;
-  if (std::sscanf(std::string(text.begin(), text.end()).c_str(), "%d,%d", &w, &h) != 2 || w <= 0 || h <= 0)
-    fail(u8 + " has no video or picture stream");
-  return {w, h};
+                             "-read_intervals", "%+#1", "-show_frames", "-of", "default", u8});
+  return media_detail::parse_picture_probe(
+      std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), u8);
 }
 
 std::string probe_field(const fs::path& file, const char* stream, const char* entry) {
@@ -140,6 +153,53 @@ std::string format_fps_arg(double fps, int fps_num, int fps_den) {
   return std::format("{:.6g}", fps);
 }
 
+std::pair<int, int> parse_picture_probe(std::string_view raw, std::string_view label) {
+  int width = 0, height = 0;
+  double rotation = 0.0;
+  bool in_frame = false, in_side_data = false, got_frame = false;
+  for (std::size_t pos = 0; pos < raw.size();) {
+    const std::size_t nl = raw.find('\n', pos);
+    std::string_view line = nl == std::string_view::npos ? raw.substr(pos) : raw.substr(pos, nl - pos);
+    pos = nl == std::string_view::npos ? raw.size() : nl + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line == "[FRAME]") {
+      in_frame = true;
+      in_side_data = false;
+      continue;
+    }
+    if (line == "[/FRAME]") {
+      if (in_frame) {
+        got_frame = true;
+        break;
+      }
+      continue;
+    }
+    if (!in_frame) continue;
+    if (line == "[SIDE_DATA]") {
+      in_side_data = true;
+      continue;
+    }
+    if (line == "[/SIDE_DATA]") {
+      in_side_data = false;
+      continue;
+    }
+    const std::size_t eq = line.find('=');
+    if (eq == std::string_view::npos) continue;
+    const std::string_view key = line.substr(0, eq), val = line.substr(eq + 1);
+    if (in_side_data) {
+      double deg = 0.0;
+      if (key == "rotation" && parse_signed_double(val, deg)) rotation = deg;
+      continue;
+    }
+    if (key == "width") (void)std::from_chars(val.data(), val.data() + val.size(), width);
+    else if (key == "height") (void)std::from_chars(val.data(), val.data() + val.size(), height);
+  }
+  const std::string label_str(label);
+  if (!got_frame || width <= 0 || height <= 0) fail(label_str + " has no video or picture stream");
+  if (is_quarter_turn(rotation)) std::swap(width, height);
+  return {width, height};
+}
+
 ClipProbe parse_clip_probe(std::string_view raw, std::string_view label) {
   ClipProbe p;
   bool got_video = false, got_audio = false;
@@ -166,15 +226,6 @@ ClipProbe parse_clip_probe(std::string_view raw, std::string_view label) {
     const auto [stop, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), val);
     return (ec == std::errc{} && stop == trimmed.data() + trimmed.size() && std::isfinite(val) && val > 0.0) ? val : 0.0;
   };
-  auto parse_signed_double = [](std::string_view v, double& out) noexcept -> bool {
-    const std::string_view trimmed = parse::trim(v);
-    if (trimmed.empty()) return false;
-    double val = 0.0;
-    const auto [stop, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), val);
-    if (ec != std::errc{} || stop != trimmed.data() + trimmed.size() || !std::isfinite(val)) return false;
-    out = val;
-    return true;
-  };
   enum class ProbeSection : std::uint8_t { none, stream, format };
   ProbeSection section = ProbeSection::none;
   bool in_side_data = false;
@@ -196,10 +247,7 @@ ClipProbe parse_clip_probe(std::string_view raw, std::string_view label) {
       got_video = true;
       p.width = cur.width;
       p.height = cur.height;
-      if (std::isfinite(cur.rotation_deg) && std::abs(cur.rotation_deg) < 1e9) {
-        const long long deg = std::llround(cur.rotation_deg);
-        if ((std::llabs(deg) % 180LL) == 90LL) std::swap(p.width, p.height);
-      }
+      if (is_quarter_turn(cur.rotation_deg)) std::swap(p.width, p.height);
       avg_num = cur.avg_n;
       avg_den = cur.avg_d;
       r_num = cur.r_n;
