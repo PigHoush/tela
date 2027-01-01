@@ -1,6 +1,7 @@
 #include "common/test_support.h"
 #include "core/log.h"
 #include "core/os.h"
+#include "engine/media.h"
 #include "engine/options.h"
 #include "engine/pipeline.h"
 #include "preview.h"
@@ -248,6 +249,94 @@ std::vector<std::uint8_t> decode_b64_test(std::string_view b64) {
     if (b64[i + 3] != '=') out.push_back(std::uint8_t(t & 0xFFu));
   }
   return out;
+}
+
+void test_preview_clip_capture() {
+  const auto dims = cli::fit_clip_preview_pixels(1024, 704);
+  require(dims.first == 512 && dims.second == 352, "clip preview fits the 512 px long side and keeps aspect");
+  const auto odd = cli::fit_clip_preview_pixels(1023, 701);
+  require((odd.first % 2) == 0 && (odd.second % 2) == 0 && odd.first <= 512 && odd.second <= 512,
+          "clip preview dimensions are even and capped");
+
+  const int frames = 60, w = 64, h = 48;
+  std::vector<std::uint8_t> rgb(std::size_t(frames) * std::size_t(w) * std::size_t(h) * 3);
+  for (int f = 0; f < frames; ++f)
+    std::fill(rgb.begin() + std::size_t(f) * std::size_t(w) * std::size_t(h) * 3,
+              rgb.begin() + std::size_t(f + 1) * std::size_t(w) * std::size_t(h) * 3, std::uint8_t(f));
+  cli::PreviewClip clip;
+  require(cli::make_clip_from_rgb(clip, rgb.data(), frames, w, h, 24.f), "clip capture from RGB frames");
+  require(clip.frames == cli::k_clip_preview_max_frames, "clip capture caps the frame count");
+  require(clip.width == w && clip.height == h && clip.is_neural, "clip capture keeps small even frames at full size");
+  require(clip.rgb.front() == 0 && clip.rgb[std::size_t(clip.frames - 1) * std::size_t(w) * h * 3] == 59,
+          "clip capture samples the first and last source frames");
+  require(std::abs(clip.fps - double(clip.frames) * 24.0 / double(frames)) < 1e-6,
+          "clip capture preserves the source clip duration");
+  cli::PreviewClip single;
+  require(cli::make_clip_from_rgb(single, rgb.data(), 1, w, h, 0.f) && single.frames == 1 &&
+              std::abs(single.fps - 6.0) < 1e-6,
+          "single-frame preview uses the fallback frame rate");
+
+  tela_progress_event ev{};
+  ev.stage = TELA_STAGE_STEP_X0;
+  ev.step = 2, ev.steps = 10;
+  ev.video_t = 6, ev.video_h = 4, ev.video_w = 4;
+  ev.frames = 24, ev.width = 64, ev.height = 48;
+  ev.latent_channels = 24;
+  std::vector<float> latent(std::size_t(24) * 6 * 4 * 4, 0.1f);
+  ev.denoised = latent.data();
+  cli::PreviewClip fallback;
+  require(cli::capture_preview_clip(fallback, nullptr, ev), "latent fallback captures a clip without a preview VAE");
+  require(fallback.step == 3 && fallback.steps == 10 && !fallback.is_neural && fallback.frames == 6,
+          "latent fallback keeps step metadata and source frame count");
+  require(fallback.rgb.size() == std::size_t(fallback.width) * std::size_t(fallback.height) * fallback.frames * 3,
+          "latent fallback produces complete RGB frames");
+
+  tela_progress_event decoded_ev{};
+  decoded_ev.stage = TELA_STAGE_STEP_X0;
+  decoded_ev.step = 4, decoded_ev.steps = 9;
+  decoded_ev.decoded_rgb = rgb.data();
+  decoded_ev.decoded_w = w;
+  decoded_ev.decoded_h = h;
+  cli::PreviewClip decoded;
+  require(cli::capture_preview_clip(decoded, nullptr, decoded_ev),
+          "decoded_rgb fallback captures a preview without preview VAE frames");
+  require(decoded.frames == 1 && decoded.width == w && decoded.height == h && decoded.is_neural &&
+              decoded.step == 5 && decoded.steps == 9 && std::abs(decoded.fps - 6.0) < 1e-6,
+          "decoded_rgb fallback keeps step metadata, one frame, and the fallback frame rate");
+  require(decoded.rgb.size() == std::size_t(w) * std::size_t(h) * 3 && decoded.rgb.front() == 0,
+          "decoded_rgb fallback copies the decoded frame");
+}
+
+void test_preview_clip_writer() {
+  if (!engine::find_media_tool("ffmpeg") || !engine::find_media_tool("ffprobe")) return;
+  check::ScratchDir scratch("preview_clip_writer");
+  const fs::path out = scratch.dir / "preview.mp4";
+  const auto make_clip = [](int frames) {
+    constexpr int w = 64, h = 48;
+    std::vector<std::uint8_t> rgb(std::size_t(frames) * std::size_t(w) * std::size_t(h) * 3);
+    std::fill(rgb.begin(), rgb.end(), std::uint8_t(frames));
+    cli::PreviewClip clip;
+    require(cli::make_clip_from_rgb(clip, rgb.data(), frames, w, h, 24.f), "make writer test clip");
+    return clip;
+  };
+  cli::PreviewClip first = make_clip(8);
+  cli::PreviewClip last = make_clip(12);
+  {
+    cli::PreviewClipWriter writer(out);
+    writer.submit(std::move(first));
+    writer.submit(std::move(last));
+  }
+  const std::string ffprobe = engine::require_media_tool("ffprobe", "engine_preview writer test");
+  os::Process proc({ffprobe, "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                    "stream=width,height,nb_read_frames", "-of", "csv=p=0", out.string()},
+                   false, true);
+  const std::vector<std::uint8_t> raw = proc.read_all();
+  const std::string probe(raw.begin(), raw.end());
+  require(proc.finish() == 0, "ffprobe failed on preview writer output: " + probe);
+  int width = 0, height = 0, frames = 0;
+  std::sscanf(probe.c_str(), "%d,%d,%d", &width, &height, &frames);
+  require(width == last.width && height == last.height && frames == last.frames,
+          "PreviewClipWriter destructor flushes the latest submitted clip: " + probe);
 }
 
 void test_kitty_graphics() {
@@ -666,6 +755,8 @@ int main() {
     test_preview_option_and_tty();
     test_latent_to_rgb_matrix();
     test_grid_and_resize();
+    test_preview_clip_capture();
+    test_preview_clip_writer();
     test_kitty_graphics();
     test_halfblock_ansi();
     test_sfumato_bar();

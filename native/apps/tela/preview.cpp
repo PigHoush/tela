@@ -5,6 +5,7 @@
 #include "core/os.h"
 #include "core/parse.h"
 #include "engine/banner.h"
+#include "engine/media.h"
 
 #include <cuda_runtime.h>
 
@@ -257,6 +258,153 @@ void downsample_rgb_box(const std::uint8_t* src, int src_w, int src_h, std::uint
       out[0] = linear_to_srgb_u8(float(ar * inv));
       out[1] = linear_to_srgb_u8(float(ag * inv));
       out[2] = linear_to_srgb_u8(float(ab * inv));
+    }
+  }
+}
+
+std::pair<int, int> fit_clip_preview_pixels(int src_w, int src_h) {
+  const auto [ow, oh] = fit_preview_pixels(src_w, src_h, k_clip_preview_max_side);
+  return {std::max(2, ow & ~1), std::max(2, oh & ~1)};
+}
+
+bool make_clip_from_rgb(PreviewClip& clip, const std::uint8_t* rgb, int count, int width, int height, float fps) {
+  if (!rgb || count <= 0 || width <= 0 || height <= 0) return false;
+  const auto [ow, oh] = fit_clip_preview_pixels(width, height);
+  const int n = std::min(count, k_clip_preview_max_frames);
+  const std::size_t src_stride = std::size_t(width) * std::size_t(height) * 3;
+  const std::size_t dst_stride = std::size_t(ow) * std::size_t(oh) * 3;
+  clip.rgb.resize(dst_stride * std::size_t(n));
+  for (int i = 0; i < n; ++i) {
+    const int src_i = n == 1 ? 0 : int(std::lround(double(i) * double(count - 1) / double(n - 1)));
+    const std::uint8_t* src = rgb + src_stride * std::size_t(src_i);
+    std::uint8_t* dst = clip.rgb.data() + dst_stride * std::size_t(i);
+    if (ow == width && oh == height) std::memcpy(dst, src, dst_stride);
+    else downsample_rgb_box(src, width, height, dst, ow, oh);
+  }
+  const double clip_s = fps > 0.f ? double(count) / double(fps) : 0.0;
+  clip.frames = n;
+  clip.width = ow;
+  clip.height = oh;
+  clip.is_neural = true;
+  clip.fps = clip_s > 0.0 ? double(n) / clip_s : 6.0;
+  return true;
+}
+
+bool capture_preview_clip(PreviewClip& clip, const tela_engine* engine, const tela_progress_event& ev) {
+  clip.step = ev.step + 1;
+  clip.steps = ev.steps;
+  const std::uint8_t* rgb = nullptr;
+  int count = 0, w = 0, h = 0;
+  float fps = 0.f;
+  const int channels = ev.latent_channels > 0 ? ev.latent_channels : k_latent_rgb_channels;
+  if (engine && tela_get_preview_frames(engine, &rgb, &count, &w, &h, &fps) == 0 && rgb && count > 0 && w > 0 &&
+      h > 0) {
+    return make_clip_from_rgb(clip, rgb, count, w, h, fps);
+  }
+  if (ev.decoded_rgb && ev.decoded_w > 0 && ev.decoded_h > 0) {
+    return make_clip_from_rgb(clip, ev.decoded_rgb, 1, ev.decoded_w, ev.decoded_h, 0.f);
+  }
+  if (!(ev.denoised && ev.video_t > 0 && ev.video_h > 0 && ev.video_w > 0 && channels == k_latent_rgb_channels))
+    return false;
+  const int t = ev.video_t, lh = ev.video_h, lw = ev.video_w;
+  const std::size_t hw = std::size_t(lh) * std::size_t(lw);
+  const std::size_t floats = std::size_t(channels) * std::size_t(t) * hw;
+  std::vector<float> host(floats);
+  if (ev.is_device) {
+    auto stream = static_cast<cudaStream_t>(ev.cuda_stream);
+    const cudaError_t copied =
+        cudaMemcpyAsync(host.data(), ev.denoised, floats * sizeof(float), cudaMemcpyDeviceToHost, stream);
+    if (copied != cudaSuccess) {
+      (void)cudaGetLastError();
+      return false;
+    }
+    try {
+      gpu::sync_download(stream);
+    } catch (...) {
+      (void)cudaGetLastError();
+      return false;
+    }
+  } else {
+    std::memcpy(host.data(), ev.denoised, floats * sizeof(float));
+  }
+  const int ref_w = ev.width > 0 ? ev.width : lw * 4;
+  const int ref_h = ev.height > 0 ? ev.height : lh * 4;
+  const auto [ow, oh] = fit_clip_preview_pixels(ref_w, ref_h);
+  const int n = std::min(t, k_clip_preview_max_frames);
+  std::vector<float> frame(std::size_t(channels) * hw);
+  std::vector<std::uint8_t> small(hw * 3);
+  const std::size_t dst_stride = std::size_t(ow) * std::size_t(oh) * 3;
+  clip.rgb.resize(dst_stride * std::size_t(n));
+  for (int i = 0; i < n; ++i) {
+    const int fi = n == 1 ? 0 : int(std::lround(double(i) * double(t - 1) / double(n - 1)));
+    for (int c = 0; c < channels; ++c)
+      std::memcpy(frame.data() + std::size_t(c) * hw, host.data() + (std::size_t(c) * std::size_t(t) + std::size_t(fi)) * hw,
+                  hw * sizeof(float));
+    if (!project_latent_rgb(frame.data(), channels, lh, lw, small.data())) return false;
+    resize_rgb(small.data(), lw, lh, clip.rgb.data() + dst_stride * std::size_t(i), ow, oh);
+  }
+  const double clip_s = ev.frames > 0 ? double(ev.frames) / 24.0 : 0.0;
+  clip.frames = n;
+  clip.width = ow;
+  clip.height = oh;
+  clip.is_neural = false;
+  clip.fps = clip_s > 0.0 ? double(n) / clip_s : 6.0;
+  return true;
+}
+
+PreviewClipWriter::PreviewClipWriter(std::filesystem::path path)
+    : path_(std::move(path)), worker_([this] { worker_loop(); }) {}
+
+PreviewClipWriter::~PreviewClipWriter() noexcept { finish(); }
+
+void PreviewClipWriter::submit(PreviewClip clip) {
+  {
+    std::lock_guard lock(mu_);
+    if (finished_) return;
+    pending_ = std::move(clip);
+  }
+  cv_.notify_one();
+}
+
+void PreviewClipWriter::finish() noexcept {
+  {
+    std::lock_guard lock(mu_);
+    if (finished_) return;
+    finished_ = true;
+    stop_ = true;
+  }
+  cv_.notify_one();
+  if (worker_.joinable()) worker_.join();
+}
+
+void PreviewClipWriter::worker_loop() {
+  while (true) {
+    PreviewClip clip;
+    {
+      std::unique_lock lock(mu_);
+      cv_.wait(lock, [this] { return stop_ || pending_.has_value(); });
+      if (!pending_) return;
+      clip = std::move(*pending_);
+      pending_.reset();
+    }
+    try {
+      tela_outputs out{};
+      out.frames = clip.rgb.data();
+      out.frame_count = clip.frames, out.width = clip.width, out.height = clip.height;
+      engine::VideoEncodeOptions encode;
+      encode.crf = 26;
+      encode.preset = "veryfast";
+      engine::write_clip(out, path_, encode, std::clamp(clip.fps, 1.0, 24.0));
+    } catch (const std::exception& err) {
+      if (!warned_) {
+        warned_ = true;
+        log("warning", "--preview-out: " + std::string(err.what()));
+      }
+    } catch (...) {
+      if (!warned_) {
+        warned_ = true;
+        log("warning", "--preview-out: preview encoding failed");
+      }
     }
   }
 }

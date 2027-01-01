@@ -13,8 +13,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -37,12 +39,43 @@ inline constexpr float k_latent_to_rgb[3][24] = {
 inline constexpr float k_latent_to_rgb_bias[3] = {+145.880188f, +138.969955f, +130.376190f};
 inline constexpr int k_latent_rgb_channels = static_cast<int>(std::size(k_latent_to_rgb[0]));
 inline constexpr int k_max_preview_frames = 8;
+inline constexpr int k_clip_preview_max_side = 512;
+inline constexpr int k_clip_preview_max_frames = 48;
 inline constexpr std::array<std::string_view, 5> k_sfumato_glyphs = {"\xc2\xb7", "\xe2\x96\x91", "\xe2\x96\x92", "\xe2\x96\x93", "\xe2\x96\x88"};
 
 struct PreviewGrid {
   int rows = 15, cols = 17;
   int px_h() const { return rows * 2; }
   int px_w() const { return cols; }
+};
+
+struct PreviewClip {
+  std::vector<std::uint8_t> rgb;
+  int frames = 0, width = 0, height = 0;
+  double fps = 0.0;
+  int step = 0, steps = 0;
+  bool is_neural = false;
+};
+
+class PreviewClipWriter {
+ public:
+  explicit PreviewClipWriter(std::filesystem::path path);
+  ~PreviewClipWriter() noexcept;
+  PreviewClipWriter(const PreviewClipWriter&) = delete;
+  PreviewClipWriter& operator=(const PreviewClipWriter&) = delete;
+
+  void submit(PreviewClip clip);
+  void finish() noexcept;
+
+ private:
+  void worker_loop();
+
+  std::filesystem::path path_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::optional<PreviewClip> pending_;
+  bool stop_ = false, finished_ = false, warned_ = false;
+  std::thread worker_;
 };
 
 enum class HudPhase : std::uint8_t { calibrate, encode, sample, decode, done };
@@ -65,6 +98,9 @@ bool is_preview_enabled(int mode, int fd);
 std::vector<int> select_keyframe_indices(int video_t, int max_frames = k_max_preview_frames);
 PreviewGrid fit_preview_grid(int video_w, int video_h, int term_cols = 0, int term_rows = 0, float scale = 1.0f);
 std::pair<int, int> fit_preview_pixels(int src_w, int src_h, int max_edge);
+std::pair<int, int> fit_clip_preview_pixels(int src_w, int src_h);
+bool make_clip_from_rgb(PreviewClip& clip, const std::uint8_t* rgb, int count, int width, int height, float fps);
+bool capture_preview_clip(PreviewClip& clip, const tela_engine* engine, const tela_progress_event& ev);
 bool project_latent_rgb(const float* z0, int channels, int video_h, int video_w, std::uint8_t* rgb_out);
 void project_latent_rgb(const float* z0, int video_h, int video_w, std::uint8_t* rgb_out);
 void resize_rgb(const std::uint8_t* src, int src_w, int src_h, std::uint8_t* dst, int dst_w, int dst_h);

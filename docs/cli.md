@@ -777,8 +777,10 @@ python3 tools/calibrate_plato_key.py \
 | `--qkv-chunk <auto\|off\|N>` | `auto` | Chunked QKV (`auto` starts at 4096 rows above 32,768 tokens; explicit `N` multiple of 64) |
 | `--window-frames <N>`, `--window-overlap <N>`, `--window-blend <mode>`, `--window-rope <local\|global>` | `0`, `0`, `auto`, `local` | Context window length (snapped to `5k+2` latent span), overlap, blend mode (`auto`, `warmup[:steps[:carry]]`, `pin[:carry]`, `average`), and RoPE clock |
 | `--prefix-noise-aug <0..0.5>` | `0.0` | Asymmetric prefix noise augmentation for pinned video frames (`--extend` and `--window-blend pin`/`warmup`): injects `t_pin = max(1 - sigma, min(0.999, 1 - min(aug, sigma)))` into `mask_video == 0` inputs and video AdaLN modulation while keeping `--ref` images clean and `mask_output` pinned to clean latents; rejected with `--dub`, `--canvas`, `--mask`, `--facefix` |
-| `--preview <mode\|path>[:fps=<N>]`, `--preview-scale <0.5..4>` | `auto`, `1` | Live CLI HUD & TAEH3 neural preview (`auto`, `on`, `vae`, `linear`, `off`, or `<path>`) with optional `:fps=<N\|full>` and terminal scale factor |
+| `--preview <mode\|path>[:fps=<N>]`, `--preview-scale <0.5..4>`, `--preview-out <path.mp4>` | `auto`, `1`, unset | Live CLI HUD & TAEH3 neural preview (`auto`, `on`, `vae`, `linear`, `off`, or `<path>`) with optional `:fps=<N\|full>` and terminal scale factor. `--preview-out` writes the animated sampling preview to an mp4 file after each step, independent of the HUD; it also works with `--preview off` by enabling preview decode implicitly |
 | `--device <idx>` | `0` | CUDA GPU index |
+
+Example: `tela render --prompt "a cat" --preview off --preview-out preview.mp4 -o out.mp4` writes the animated preview without opening the terminal HUD. If a preset file sets `preview=off`, pass `--preview off` on the command line as well so the HUD decision matches the engine option.
 
 ---
 

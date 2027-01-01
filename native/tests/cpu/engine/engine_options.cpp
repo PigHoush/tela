@@ -579,6 +579,13 @@ TEST_NOINLINE void test_render_metadata(const fs::path& scratch, const fs::path&
     const CliResult def_dry = check::run_cli_subprocess(h3_bin, {"render", "--prompt", "hi", "--models", empty_models.string(), "--dry-run"});
     require(def_dry.code == 0 && nlohmann::json::parse(def_dry.output).at("metadata") == "embed",
             "default --metadata is embed in dry-run: " + def_dry.output);
+    const fs::path preview_out = meta_dir / "dry_run_preview.mp4";
+    const CliResult preview_dry = check::run_cli_subprocess(
+        h3_bin, {"render", "--prompt", "hi", "--preview", "off", "--preview-out", preview_out.string(),
+                 "--models", empty_models.string(), "--dry-run"});
+    require(preview_dry.code == 0, "--preview-out dry-run failed: " + preview_dry.output);
+    require(nlohmann::json::parse(preview_dry.output).at("preview_out") == preview_out.string(),
+            "--preview-out dry-run JSON reports the requested path: " + preview_dry.output);
     const CliResult none_dry =
         check::run_cli_subprocess(h3_bin, {"render", "--prompt", "hi", "--metadata", "none", "--models", empty_models.string(), "--dry-run"});
     require(none_dry.code == 0 && nlohmann::json::parse(none_dry.output).at("metadata") == "none",
@@ -2064,6 +2071,13 @@ int main(int argc, char** argv) {
     expect_cli(h3_bin, {"render", "--preview-scale=nan"}, {"--preview-scale must be a finite number"});
     for (const char* scale : {"0.49", "4.01"})
       expect_cli(h3_bin, {"render", "--preview-scale", scale}, {"--preview-scale must be in [0.5, 4]"});
+    expect_cli(h3_bin, {"render", "--preview-out"}, {"missing value for --preview-out"});
+    expect_cli(h3_bin, {"render", "--preview-out", "preview.png"},
+               {"--preview-out writes a video preview and needs a .mp4 path"});
+    expect_cli(h3_bin, {"render", "--preview-out", "same.mp4", "-o", "same.mp4"},
+               {"--preview-out must differ from -o"});
+    expect_cli(h3_bin, {"render", "--preview-out", "same.mp4", "--stop-preview", "same.mp4"},
+               {"--preview-out must differ from --stop-preview"});
     expect_cli(h3_bin, {"render", "--size", "bad", "-o", "out.mp4"}, {"--size"});
     expect_cli(h3_bin, {"render", "--size", "-100x1000", "-o", "out.mp4"}, {"positive"});
     expect_cli(h3_bin, {"render", "--size", "0mp", "-o", "out.mp4"}, {"positive"});
