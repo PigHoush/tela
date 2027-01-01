@@ -3,6 +3,7 @@
 #include "core/admission.h"
 #include "core/arena.h"
 #include "core/checked.h"
+#include "core/heap_reserve.h"
 #include "core/pinned_uploader.h"
 #include "core/spill_file.h"
 
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -80,8 +82,7 @@ constexpr std::size_t heap_default_reserve_bytes(bool supports_vmm, std::size_t 
     return vram_free_bytes == 0u ? k_min_fallback_bytes
                                  : std::min(vram_free_bytes, std::max(vram_free_bytes / 2u, k_min_fallback_bytes));
   }
-  constexpr std::size_t k_min_vmm_va_bytes = std::size_t(128) << 30;
-  return std::max<std::size_t>(vram::sat_add(vram_total_bytes, host_total_bytes), k_min_vmm_va_bytes);
+  return vmm_reserve_target_bytes(vram_total_bytes, host_total_bytes, 0);
 }
 
 enum class HostPin : std::uint8_t { tail, unpinned };
@@ -163,8 +164,9 @@ class Heap {
   void insert_borrowed(std::size_t offset, std::size_t bytes, std::shared_ptr<const os::MappedFile> file,
                        std::size_t file_offset, bool is_spill = false);
   std::vector<Copy> sources(std::size_t offset, std::size_t bytes) const;
-  void reserve_impl(std::size_t bytes, bool is_explicit_hint);
-  void ensure_reserved();
+  void reserve_impl(std::size_t bytes, bool is_explicit_hint,
+                    std::optional<std::size_t> retry_floor_bytes = std::nullopt);
+  void ensure_reserved(std::size_t min_bytes = 0);
   void* bump_alloc(std::size_t bytes, std::size_t align, bool commit, const char* op);
   void ensure_host(std::size_t bytes, std::size_t pin_from_bytes = k_no_tail,
                    std::size_t commit_from = 0, std::size_t commit_bytes = 0);
