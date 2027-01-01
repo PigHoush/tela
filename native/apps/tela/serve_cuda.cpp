@@ -526,6 +526,7 @@ serve::DecodedRefs<LoadedRefs> load_request_refs(
   credits.skip_ledger_refresh = true;
   const std::size_t est_ref_bytes =
       estimate_refs_host_bytes(refs, frames, clip_target_fps, credits, guide_scales);
+  if (est_ref_bytes > 0) cuda::refresh_host_memory();
   serve::DecodedRefs<LoadedRefs> media;
   try {
     media.reserve_and_back(est_ref_bytes, [&] {
@@ -841,6 +842,7 @@ RenderResult CudaServeRuntime::execute_render(const RenderSpec& job,
       const std::size_t guide_est =
           estimate_guide_host_bytes(refs.guides[0].path, max_clip, guide_fps, fallback_scale);
       const gpu::HostFitCredit credit{guide_est, true};
+      if (guide_est > 0) cuda::refresh_host_memory();
       try {
         media.absorb_decode(guide_est, [&](std::optional<LoadedRefs>& dst) {
           if (!dst.has_value()) dst.emplace();

@@ -598,12 +598,41 @@ void test_serve_ref_ledger_tsan_stress(const MediaFixtures& f) {
           "ledger completely clean after tight physical RAM stress");
 }
 
+void test_serve_ref_load_refreshes_stale_ledger(const MediaFixtures& f) {
+  constexpr std::size_t k_mib = std::size_t(1) << 20;
+  const os::ScopedRamBudget unset_budget(std::nullopt);
+  cuda::refresh_host_memory();
+  const std::size_t headroom =
+      admission::available_ram_above_floor(&cuda::memory_ledger(), os::host_capacity().memory);
+  require(headroom > 16 * k_mib, "stale-ledger regression needs 16 MiB of free host headroom");
+  const std::size_t stale_bytes = std::min<std::size_t>(std::size_t(64) << 20, headroom / 2);
+  require(stale_bytes > 8 * k_mib, "stale-ledger regression needs a charge larger than the 4 MiB ref estimate");
+  admission::Ledger::Grant stale = cuda::reserve_host_ram(stale_bytes);
+  stale.back([] {});
+  require(ram_account().charged_bytes >= stale_bytes, "stale host grant must charge the ledger");
+  const cli::RefBundle refs = cli::parse_refs({parse::utf8_from_path(f.img1)});
+  try {
+    serve::DecodedRefs<cli::LoadedRefs> media = cli::load_request_refs(refs, 0, 24.0);
+    require(media.is_backed() && media.value().sheets.size() == 1,
+            "refs must load after a stale ledger charge");
+    require(ram_account().charged_bytes < stale_bytes,
+            "load_request_refs must refresh the stale ledger charge");
+  } catch (const cli::BadRequest& err) {
+    stale.teardown([] {});
+    cuda::refresh_host_memory();
+    require(false, std::string("load_request_refs rejected refs after a stale host charge: ") + err.what());
+  }
+  stale.teardown([] {});
+  cuda::refresh_host_memory();
+}
+
 }  // namespace
 
 int main() {
   const TempDir fixtures_dir("tela_mr_media_fixtures");
   const MediaFixtures fixtures = make_media_fixtures(fixtures_dir.path());
   test_serve_ref_ledger_gate_matrix(fixtures);
+  test_serve_ref_load_refreshes_stale_ledger(fixtures);
   test_serve_ref_ledger_tsan_stress(fixtures);
   test_multirequest_media_matrix_100x();
   return 0;
